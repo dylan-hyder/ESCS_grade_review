@@ -1,0 +1,61 @@
+# Copy to config.toml (git-ignored) and fill in.
+
+[blackboard]
+base_url = "https://YOURSCHOOL.blackboard.com"   # no trailing slash
+username = "your.bb.username"                     # your Blackboard username (not your password)
+browser = "chrome"                                # "chrome" or "edge"
+
+# Courses come from Ultra's "Current Courses" (by term/course dates), so no
+# term needs to be chosen. `--term` exists only to back-fill a past term.
+# For --term: "memberships" = your enrolled courses; "term" = all courses in the term (admin access).
+course_discovery = "memberships"
+
+# Regex filters on the Blackboard Course ID.
+include_pattern = "-DFCS-"          # department courses only
+exclude_pattern = ""                # e.g. "(SANDBOX|DEV|MASTER)"
+
+# Merge section shells into one review row per course. The first capture group
+# is the course key: "202620-G-DFCS-COMPSCI471-800" -> "COMPSCI471".
+course_group_pattern = '^\d{6}-[A-Z]+-[A-Z]+-([A-Z]+\d+[A-Z]?)'
+
+# Rename subjects in the course key to match how CARs name courses:
+# COMPSCI471 -> CS471, CYBERSCI435 -> CyS435.
+subject_aliases = { COMPSCI = "CS", CYBERSCI = "CyS" }
+
+# Shells that are really a different course. Any Course ID containing the text on the
+# left (in any term) gets its own row with the key on the right. Checked before the
+# pattern above, so CS110H isn't merged into CS110.
+course_key_overrides = { "COMPSCI110-KBRAUN" = "CS110H" }
+
+# Term from the Course ID prefix, used only when the Blackboard term name doesn't say
+# (e.g. "Spring 2026"). Code suffix -> [season, year offset].
+# 202620 = Spring 2026 (confirmed). 10 = Fall of the prior year and 30 = Summer are assumed.
+term_codes = { "10" = ["fall", -1], "20" = ["spring", 0], "30" = ["summer", 0] }
+
+# Department-standard gradebook columns (exact names, case-insensitive). The review
+# reads the percentage and the letter grade exactly as Blackboard shows them.
+percent_column_name = "Final Percentage"
+letter_column_name = "Final Letter Grade"
+
+# Course roles that count as instructors (Blackboard courseRoleId values).
+instructor_roles = ["Instructor"]
+
+# If your Blackboard has a dedicated role for course directors, put its
+# courseRoleId here. Otherwise: one instructor -> they're the course director;
+# several -> left blank for you to assign in SharePoint.
+course_director_role = ""
+
+[sharepoint]
+# Needs an Entra app registration (see docs/sharepoint-setup.md).
+tenant_id = ""
+client_id = ""
+auth_mode = "device"            # "device" (sign in as you); "app" can't read list attachments
+site_hostname = "YOURTENANT.sharepoint.com"
+site_path = "/sites/YourDepartmentSite"
+list_name = "Grade Review Tracker"
+library_name = "Grade Review Files"   # document library for roll-up PDFs and CSVs
+graph_base = "https://graph.microsoft.com/v1.0"
+authority_host = "https://login.microsoftonline.com"
+
+[worker]
+poll_seconds = 300   # how often `grade-review worker` checks for submitted courses

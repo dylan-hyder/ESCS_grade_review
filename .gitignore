@@ -221,3 +221,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# --- grade_review project ---
+# Local config (site URLs, IDs) and anything containing student data
+config.toml
+output/
+*.csv
+*.pdf
+!docs/**/*.pdf

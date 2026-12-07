@@ -1,0 +1,93 @@
+"""Configuration loading (config.toml) and local data paths."""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+
+# Local, per-user storage for the browser profile, Blackboard cookies and the
+# Microsoft token cache. Deliberately outside the repo: these are credentials.
+DATA_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share") / "grade_review"
+
+
+@dataclass
+class BlackboardConfig:
+    base_url: str
+    username: str
+    browser: str = "chrome"
+    course_discovery: str = "memberships"
+    include_pattern: str = ""
+    exclude_pattern: str = ""
+    instructor_roles: list[str] = field(default_factory=lambda: ["Instructor"])
+    course_director_role: str = ""
+    course_group_pattern: str = ""
+    subject_aliases: dict[str, str] = field(default_factory=dict)
+    course_key_overrides: dict[str, str] = field(default_factory=dict)
+    term_codes: dict[str, list] = field(default_factory=dict)
+    # Department-standard gradebook column names (exact, case-insensitive).
+    percent_column_name: str = "Final Percentage"
+    letter_column_name: str = "Final Letter Grade"
+
+    def __post_init__(self) -> None:
+        self.base_url = self.base_url.rstrip("/")
+        if self.course_discovery not in ("memberships", "term"):
+            raise ValueError("blackboard.course_discovery must be 'memberships' or 'term'")
+        if self.browser not in ("chrome", "edge"):
+            raise ValueError("blackboard.browser must be 'chrome' or 'edge'")
+
+
+@dataclass
+class SharePointConfig:
+    tenant_id: str = ""
+    client_id: str = ""
+    auth_mode: str = "device"
+    site_hostname: str = ""
+    site_path: str = ""
+    list_name: str = "Grade Review Tracker"
+    library_name: str = "Grade Review Files"
+    graph_base: str = "https://graph.microsoft.com/v1.0"
+    authority_host: str = "https://login.microsoftonline.com"
+
+    @property
+    def configured(self) -> bool:
+        return all((self.tenant_id, self.client_id, self.site_hostname, self.site_path))
+
+
+@dataclass
+class WorkerConfig:
+    poll_seconds: int = 300
+
+
+@dataclass
+class Config:
+    blackboard: BlackboardConfig
+    sharepoint: SharePointConfig
+    worker: WorkerConfig = field(default_factory=WorkerConfig)
+    data_dir: Path = DATA_DIR
+
+
+def _build(cls, raw: dict, section: str):
+    known = {f.name for f in fields(cls)}
+    unknown = set(raw) - known
+    if unknown:
+        raise ValueError(f"Unknown key(s) in [{section}]: {', '.join(sorted(unknown))}")
+    return cls(**raw)
+
+
+def load_config(path: str | os.PathLike | None = None) -> Config:
+    path = Path(path or os.environ.get("GRADE_REVIEW_CONFIG", "config.toml"))
+    if not path.exists():
+        raise FileNotFoundError(
+            f"Config file not found: {path}. Copy config.example.toml to config.toml and fill it in."
+        )
+    with path.open("rb") as fh:
+        raw = tomllib.load(fh)
+    if "blackboard" not in raw:
+        raise ValueError("config.toml is missing the [blackboard] section")
+    return Config(
+        blackboard=_build(BlackboardConfig, raw["blackboard"], "blackboard"),
+        sharepoint=_build(SharePointConfig, raw.get("sharepoint", {}), "sharepoint"),
+        worker=_build(WorkerConfig, raw.get("worker", {}), "worker"),
+    )
