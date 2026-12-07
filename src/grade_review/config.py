@@ -42,19 +42,12 @@ class BlackboardConfig:
 
 @dataclass
 class SharePointConfig:
-    tenant_id: str = ""
-    client_id: str = ""
-    auth_mode: str = "device"
-    site_hostname: str = ""
-    site_path: str = ""
+    # No app registration: the "Grade Review Files" library is synced with OneDrive, and
+    # list operations go through the "Grade Review Bridge" Power Automate flow.
+    library_local_path: str = ""      # the synced folder on this PC
+    library_url: str = ""             # the library's address in the browser (for links)
     list_name: str = "Grade Review Tracker"
-    library_name: str = "Grade Review Files"
-    graph_base: str = "https://graph.microsoft.com/v1.0"
-    authority_host: str = "https://login.microsoftonline.com"
-
-    @property
-    def configured(self) -> bool:
-        return all((self.tenant_id, self.client_id, self.site_hostname, self.site_path))
+    bridge_timeout_seconds: int = 900
 
 
 @dataclass

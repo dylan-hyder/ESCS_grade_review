@@ -194,7 +194,8 @@ def plan_sync(records: Iterable[CourseRecord], existing: Iterable[dict]) -> Sync
             continue
         current = item["fields"]
         changed = {k: v for k, v in owned.items() if (current.get(k) or "") != v}
-        if not current.get("CourseDirectorEmail") and rec.course_director_email:
+        has_director = current.get("CourseDirectorEmail") or current.get("CourseDirectorId")
+        if not has_director and rec.course_director_email:
             changed["CourseDirectorEmail"] = rec.course_director_email
         if changed:
             changed["LastSynced"] = now
@@ -206,6 +207,32 @@ def plan_sync(records: Iterable[CourseRecord], existing: Iterable[dict]) -> Sync
         if str(i["fields"].get("SyncKey", "")).startswith(tuple(synced_terms)) and i["fields"]["SyncKey"] not in seen
     ]
     return SyncPlan(creates, updates, missing)
+
+
+def push_to_sharepoint(sp, records: list[CourseRecord], dry_run: bool = False,
+                       log: Callable[[str], None] = print) -> SyncPlan:
+    """Create/update tracker rows via the bridge (3 round trips: read, people, write)."""
+    select = ["Id", "CourseDirectorEmail", "CourseDirectorId", *SYNC_OWNED_FIELDS]
+    existing = [{"id": str(i["Id"]), "fields": i} for i in sp.items(select)]
+    plan = plan_sync(records, existing)
+    log(f"SharePoint: {len(plan.creates)} to create, {len(plan.updates)} to update.")
+    for item in plan.missing_in_bb:
+        log(f"  ! In SharePoint but not in Blackboard (left alone): {item['fields'].get('Title')}")
+    if dry_run or not (plan.creates or plan.updates):
+        return plan
+
+    # Course Director is a Person column: resolve emails to SharePoint user ids first.
+    emails = [f.get("CourseDirectorEmail") for f in plan.creates] + [u.get("CourseDirectorEmail") for _, u in plan.updates]
+    ids = sp.ensure_users(e for e in emails if e)
+    requests = []
+    for fields in plan.creates:
+        uid = ids.get((fields.get("CourseDirectorEmail") or "").lower())
+        requests.append(sp.create_item_req({**fields, **({"CourseDirectorId": uid} if uid else {})}))
+    for item_id, fields in plan.updates:
+        uid = ids.get((fields.get("CourseDirectorEmail") or "").lower())
+        requests.append(sp.update_item_req(item_id, {**fields, **({"CourseDirectorId": uid} if uid else {})}))
+    sp.run(requests)
+    return plan
 
 
 CSV_HEADERS = [

@@ -48,16 +48,15 @@ instructor_roles = ["Instructor"]
 course_director_role = ""
 
 [sharepoint]
-# Needs an Entra app registration (see docs/sharepoint-setup.md).
-tenant_id = ""
-client_id = ""
-auth_mode = "device"            # "device" (sign in as you); "app" can't read list attachments
-site_hostname = "YOURTENANT.sharepoint.com"
-site_path = "/sites/YourDepartmentSite"
+# No app registration needed (see docs/sharepoint-setup.md):
+#  1. Choose a SharePoint folder (an existing one is fine), restrict its access, and sync it.
+#  2. Build the "Grade Review Bridge" flow (standard connectors only).
+# The synced folder on this PC (File Explorer -> right-click the folder -> Copy as path):
+library_local_path = 'C:\Users\YOU\YOUR ORG\Department Site - Grade Review Files'
+# Its plain web address: site / library / folder (the Documents library is "Shared Documents"):
+library_url = "https://YOURTENANT.sharepoint.com/sites/YourDepartmentSite/Grade Review Files"
 list_name = "Grade Review Tracker"
-library_name = "Grade Review Files"   # document library for roll-up PDFs and CSVs
-graph_base = "https://graph.microsoft.com/v1.0"
-authority_host = "https://login.microsoftonline.com"
+bridge_timeout_seconds = 900   # how long to wait for the bridge flow per round trip
 
 [worker]
 poll_seconds = 300   # how often `grade-review worker` checks for submitted courses

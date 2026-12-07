@@ -2,8 +2,9 @@
 
 `build_review` is the core and needs only Blackboard (used by the local
 `grade-review rollup` command). `Worker` wraps it for SharePoint: it picks up
-rows with Status = Submitted, uploads the outputs and hands the row to the
-Power Automate approval flow by setting Status = Instructor Review.
+rows with Status = Submitted (through the Power Automate bridge), saves the
+outputs into the OneDrive-synced library, and hands the row to the approval
+flow by setting Status = Instructor Review.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from .gradebook import fetch_grades, grades_csv
 from .grading import StudentGrade
 from .rollup import Rollup, approval_markdown, build_rollup, summary_fields
 from .rollup_pdf import render_pdf
-from .sharepoint import SharePointClient
+from .sharepoint import SharePoint
 from .terms import TermLabel, parse_term
 
 
@@ -35,7 +36,8 @@ class ReviewOutput:
 
     @property
     def folder(self) -> str:
-        return f"{self.rollup.term.short}/{_safe(self.rollup.course_code)}"
+        term = self.rollup.term
+        return f"{term.year} {term.season.title()}/{_safe(self.rollup.course_code)}"   # e.g. "2026 Fall/CS471"
 
     @property
     def pdf_name(self) -> str:
@@ -135,16 +137,22 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+ITEM_SELECT = [
+    "Id", "Title", "Term", "CourseName", "Instructors", "CourseDirectorEmail", "CourseDirectorComments",
+    "PercentColumn", "BbCourseURL", "BbCoursePK", "BbSections", "SubmissionVersion",
+    "AttachmentFiles", "CourseDirector/Title",
+]
+ITEM_EXPAND = ["AttachmentFiles", "CourseDirector"]
+
+
 class Worker:
-    def __init__(self, cfg: Config, sp: SharePointClient | None = None, bb: BlackboardClient | None = None):
+    """Process Submitted rows. Each pass = 3 bridge round trips, however many rows are waiting."""
+
+    def __init__(self, cfg: Config, sp: SharePoint | None = None, bb: BlackboardClient | None = None, log=print):
         self.cfg = cfg
-        self.sp = sp or SharePointClient(cfg)
+        self.sp = sp or SharePoint(cfg, progress=log)
         self._bb = bb
-        list_id = self.sp.find_list(cfg.sharepoint.list_name)
-        if list_id is None:
-            raise RuntimeError(f"List '{cfg.sharepoint.list_name}' not found; run `grade-review setup-list`.")
-        self.list_id = list_id
-        self.drive_id = self.sp.ensure_library(cfg.sharepoint.library_name)
+        self.log = log
 
     @property
     def bb(self) -> BlackboardClient:
@@ -152,81 +160,110 @@ class Worker:
             self._bb = get_client(self.cfg, interactive=False)
         return self._bb
 
-    def pending(self) -> list[dict]:
-        return [i for i in self.sp.list_items(self.list_id) if i["fields"].get("Status") == "Submitted"]
+    def pending(self, item_id: str | None = None) -> list[dict]:
+        flt = f"Id eq {int(item_id)}" if item_id else "Status eq 'Submitted'"
+        return self.sp.items(ITEM_SELECT, filter=flt, expand=ITEM_EXPAND)
 
-    def process(self, item: dict) -> None:
-        f = item["fields"]
-        item_id = item["id"]
-        label = f.get("Title", item_id)
-        self.sp.update_item(self.list_id, item_id, {"Status": "Processing", "ProcessingError": ""})
+    def run_once(self, item_id: str | None = None) -> int:
+        items = self.pending(item_id)
+        if not items:
+            return 0
+
+        # Round trip 2: claim the rows (Status = Processing) and download their CARs.
+        requests, cars = [], {}
+        for it in items:
+            requests.append(self.sp.update_item_req(it["Id"], {"Status": "Processing", "ProcessingError": ""}))
+            attachment, notes = pick_car_attachment(it.get("AttachmentFiles") or [])
+            slot = None
+            if attachment:
+                slot = len(requests)
+                requests.append(self.sp.file_req(attachment["ServerRelativeUrl"]))
+            cars[it["Id"]] = (slot, attachment, notes)
+        responses = self.sp.run(requests, check=False)
+
+        # Build each review locally, then round trip 3: write all results.
+        updates, done = [], set()
         try:
-            term = parse_term(f.get("Term", ""))
-            if term is None:
-                raise ValueError(f"Can't interpret term {f.get('Term')!r} (expected e.g. 'Spring 2027').")
-            pks = [p for p in (f.get("BbCoursePK") or "").split(";") if p]
-            if not pks:
-                raise ValueError("Row has no Blackboard course (BbCoursePK); re-run sync.")
+            for it in items:
+                slot, attachment, notes = cars[it["Id"]]
+                car_bytes = None
+                if slot is not None:
+                    if responses[slot].ok:
+                        car_bytes = responses[slot].content()
+                    else:
+                        notes = notes + [f"Could not download the attached CAR {attachment['FileName']!r}: "
+                                         f"{responses[slot].error_text()}"]
+                updates.append(self.process(it, car_bytes, attachment, notes))
+                done.add(it["Id"])
+        except SessionExpired:
+            # Put everything not yet built back in the queue for after re-login.
+            updates += [self.sp.update_item_req(it["Id"], {"Status": "Submitted"}) for it in items if it["Id"] not in done]
+            self.sp.run(updates, check=False)
+            raise
+        self.sp.run(updates)
+        return len(items)
 
-            attachment, notes = pick_car_attachment(self.sp.attachments(self.list_id, item_id))
-            car_bytes = self.sp.download_attachment(attachment["ServerRelativeUrl"]) if attachment else None
-            version = int(f.get("SubmissionVersion") or 0) + 1
+    def process(self, it: dict, car_bytes: bytes | None, attachment: dict | None, notes: list[str]) -> dict:
+        """Build one review; returns the SharePoint update request (success or error)."""
+        label = it.get("Title") or str(it["Id"])
+        try:
+            term = parse_term(it.get("Term") or "")
+            if term is None:
+                raise ValueError(f"Can't interpret term {it.get('Term')!r} (expected e.g. 'Fall 2026').")
+            pks = [p for p in (it.get("BbCoursePK") or "").split(";") if p]
+            if not pks:
+                raise ValueError("Row has no Blackboard course (Blackboard Course PK); re-run sync.")
+            version = int(it.get("SubmissionVersion") or 0) + 1
+            director = (it.get("CourseDirector") or {}).get("Title") or _director_name(it)
 
             out = build_review(
                 self.bb, self.cfg,
                 term=term,
                 course_code=label,
-                course_name=f.get("CourseName", ""),
+                course_name=it.get("CourseName") or "",
                 course_pks=pks,
-                section_labels=[s for s in (f.get("BbSections") or "").split(";") if s],
+                section_labels=[s for s in (it.get("BbSections") or "").split(";") if s],
                 car_bytes=car_bytes,
                 car_filename=attachment["FileName"] if attachment else "",
-                instructors=_names_from_instructors(f.get("Instructors", "")),
-                course_director=_director_name(f),
-                comments=f.get("CourseDirectorComments") or "",
-                percent_column=f.get("PercentColumn") or "",
+                instructors=_names_from_instructors(it.get("Instructors") or ""),
+                course_director=director,
+                comments=it.get("CourseDirectorComments") or "",
+                percent_column=it.get("PercentColumn") or "",
                 submission_version=version,
                 notes=notes,
             )
-            pdf_url = self.sp.upload(self.drive_id, f"{out.folder}/{out.pdf_name}", out.pdf, "application/pdf")
-            csv_url = self.sp.upload(self.drive_id, f"{out.folder}/{out.csv_name}", out.csv, "text/csv")
-            self.sp.update_item(self.list_id, item_id, {
+            pdf_url = self.sp.write_file(f"{out.folder}/{out.pdf_name}", out.pdf)
+            csv_url = self.sp.write_file(f"{out.folder}/{out.csv_name}", out.csv)
+            self.log(f"  {label}: done (v{version}, {out.rollup.summary.n} students, {len(out.rollup.warnings)} note(s))")
+            return self.sp.update_item_req(it["Id"], {
                 **summary_fields(out.rollup),
                 "RollupPDF": pdf_url,
                 "GradebookCSV": csv_url,
-                "ApprovalSummary": approval_markdown(out.rollup, pdf_url, csv_url, f.get("BbCourseURL", "")),
+                "ApprovalSummary": approval_markdown(out.rollup, pdf_url, csv_url, it.get("BbCourseURL") or ""),
                 "SubmissionVersion": version,
                 "LastProcessed": _now(),
                 "ProcessingError": "",
                 "Status": "Instructor Review",   # Power Automate approval flow starts here
             })
-            print(f"  {label}: done (v{version}, {out.rollup.summary.n} students, {len(out.rollup.warnings)} note(s))")
         except SessionExpired:
-            self.sp.update_item(self.list_id, item_id, {"Status": "Submitted"})  # retry after re-login
             raise
         except Exception as e:
             traceback.print_exc()
-            self.sp.update_item(self.list_id, item_id, {"Status": "Error", "ProcessingError": f"{type(e).__name__}: {e}"[:4000]})
-            print(f"  {label}: ERROR {e}")
-
-    def run_once(self, item_id: str | None = None) -> int:
-        items = [self.sp.get_item(self.list_id, item_id)] if item_id else self.pending()
-        for item in items:
-            self.process(item)
-        return len(items)
+            self.log(f"  {label}: ERROR {e}")
+            return self.sp.update_item_req(it["Id"], {"Status": "Error", "ProcessingError": f"{type(e).__name__}: {e}"[:4000]})
 
     def run_forever(self) -> None:
         interval = self.cfg.worker.poll_seconds
-        print(f"Watching '{self.cfg.sharepoint.list_name}' every {interval}s for submitted courses. Ctrl+C to stop.")
+        self.log(f"Watching '{self.cfg.sharepoint.list_name}' every {interval}s for submitted courses. Ctrl+C to stop.")
         while True:
             try:
                 n = self.run_once()
                 if n:
-                    print(f"{datetime.now():%H:%M} processed {n} course(s)")
+                    self.log(f"{datetime.now():%H:%M} processed {n} course(s)")
             except SessionExpired:
                 self._bb = None
-                print(f"{datetime.now():%H:%M} Blackboard session expired and silent re-login failed. "
-                      "Run `grade-review login` in another window; will retry.")
-            except Exception as e:  # network blips etc. shouldn't kill the worker
-                print(f"{datetime.now():%H:%M} worker error: {e}")
+                self.log(f"{datetime.now():%H:%M} Blackboard session expired and silent re-login failed. "
+                         "Run `grade-review login` in another window; will retry.")
+            except Exception as e:  # network blips, bridge timeouts etc. shouldn't kill the worker
+                self.log(f"{datetime.now():%H:%M} worker error: {e}")
             time.sleep(interval)

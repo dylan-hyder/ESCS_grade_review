@@ -39,7 +39,8 @@ GPA points: A 4.0, A- 3.7, B+ 3.3, B 3.0, B- 2.7, C+ 2.3, C 2.0, C- 1.7, D 1.0, 
 - [x] Phase 1: Term → Blackboard courses → SharePoint tracker list
 - [x] Phase 2: Gradebook pull, CAR parsing, roll-up PDF and CSV (`grade-review rollup`)
 - [x] Phase 3: Worker that processes submitted rows (`grade-review worker`)
-- [ ] Phase 4: Power Automate flows, built by clicking (see [docs/sharepoint-setup.md](docs/sharepoint-setup.md))
+- [x] SharePoint access with no app registration: OneDrive-synced library + one "bridge" flow
+- [ ] Phase 4: Build the bridge and approval flows by clicking (see [docs/sharepoint-setup.md](docs/sharepoint-setup.md))
 - [ ] Run against live Blackboard and SharePoint
 
 ## Setup
@@ -61,7 +62,8 @@ grade-review terms                                   # list term names
 grade-review sync --csv output\courses.csv                 # Current Courses -> CSV
 grade-review rollup --course CS471 --percent-column "Final Grade" --car C:\path\CS471_CAR_S25.pdf
 
-# Once the app registration exists
+# Once the library is synced and the bridge flow is on (docs/sharepoint-setup.md)
+grade-review bridge-test
 grade-review setup-list
 grade-review sync --dry-run
 grade-review sync

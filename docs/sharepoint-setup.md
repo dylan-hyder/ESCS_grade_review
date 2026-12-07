@@ -1,44 +1,128 @@
 # SharePoint & Power Automate setup
 
-These are the steps that are configured by clicking rather than by code. Do them once.
-Everything here uses **standard** (non-premium) connectors only: SharePoint and Approvals.
+No app registration and no premium connectors. The scripts reach SharePoint through two
+standard tools:
 
-## 1. App registration for the Python scripts (ask IT)
+- **OneDrive sync** of a SharePoint folder. Roll-up PDFs and CSVs are saved into the synced
+  folder, and OneDrive uploads them.
+- **The "Grade Review Bridge" flow.** Python drops a request file into `_bridge/outbox` inside that
+  folder. The flow runs each request with *Send an HTTP request to SharePoint* (as you) and writes
+  the answers to `_bridge/inbox`.
 
-Ask IT for an Entra ID app registration with:
+Each bridge round trip takes about 1–3 minutes (sync plus flow trigger). A `sync` or a worker
+pass needs three round trips.
 
-- **Allow public client flows:** Yes
-- **Delegated permissions** (admin consent recommended):
-  - Microsoft Graph → `Sites.Manage.All` (create the list and library, read/write rows, upload files)
-  - SharePoint → `AllSites.Read` (download the CAR attachment; Graph can't read list attachments)
+## 1. Choose a folder, restrict it, and sync it
 
-Put `tenant_id` and `client_id` in `config.toml` and keep `auth_mode = "device"`. The first run
-prints a code: open the link, sign in as yourself, done. The scripts only act with your own
-SharePoint permissions, and the sign-in is cached in `%LOCALAPPDATA%\grade_review`.
+The scripts need one SharePoint folder, synced to your PC, to hold the roll-up files and the
+`_bridge` subfolder. Use **either** option.
 
-**Until then**, everything except SharePoint already works: `grade-review sync --csv` and
-`grade-review rollup` both run locally.
+**Option A: an existing folder** (e.g. `Grade Review` in the site's *Documents* library)
 
-## 2. Create the list and the file library
+1. **Restrict access:** on the folder, **Manage access → Advanced → Stop inheriting permissions**,
+   then remove everyone except you, the course directors, the XO and the Dept Head. The folder will
+   hold student grades, and without this anyone with access to the library could see them.
+2. **Sync:** if the library is already synced on your PC, the folder is already in File Explorer.
+   Otherwise open the folder in SharePoint and click **Sync** (or **Add shortcut to My files**).
+3. **Note its two addresses for `config.toml`:**
+   ```toml
+   [sharepoint]
+   library_local_path = 'C:\Users\you\Your Org\DFCS - Documents\Grade Review'   # single quotes
+   library_url = "https://yourtenant.sharepoint.com/sites/DFCS/Shared Documents/Grade Review"
+   ```
+   - `library_local_path`: in File Explorer, right-click the folder → **Copy as path**.
+   - `library_url`: the plain address site → library → folder. The built-in *Documents* library's
+     address is `Shared Documents`. Don't use a "Copy link" sharing link.
+4. Note the **library name** (e.g. *Documents*) and the **folder path** within the site
+   (e.g. `/Shared Documents/Grade Review`). You'll need both in step 2.
 
-```powershell
-grade-review setup-list
+**Option B: a new library**
+
+1. On the department site: **New → Document library**, named **Grade Review Files**.
+2. **Settings → Library settings → Permissions:** stop inheriting, and grant access only to you, the
+   course directors, the XO and the Dept Head.
+3. Open the library and click **Sync**.
+4. In `config.toml`:
+   ```toml
+   [sharepoint]
+   library_local_path = 'C:\Users\you\Your Org\DFCS - Grade Review Files'
+   library_url = "https://yourtenant.sharepoint.com/sites/DFCS/Grade Review Files"
+   ```
+   The library name is *Grade Review Files* and the folder path is `/Grade Review Files`.
+
+**Either way:** right-click the synced folder → **Always keep on this device**, so bridge replies
+arrive promptly.
+
+## 2. Build the "Grade Review Bridge" flow (once)
+
+Power Automate → **Create → Automated cloud flow**, named `Grade Review Bridge`.
+
+**Trigger:** SharePoint **When a file is created (properties only)**
+- Site Address: the department site
+- Library Name: the library from step 1 (e.g. *Documents*, or *Grade Review Files*)
+- **Settings → Trigger conditions → + Add:**
+  ```
+  @contains(triggerOutputs()?['body/{Path}'], '_bridge/outbox/')
+  ```
+  Without this, every other file saved to the library would start a run.
+
+**Action 1:** SharePoint **Get file content**
+- Site Address: the department site; File Identifier: `Identifier` (from the trigger)
+
+**Action 2:** **Compose**, renamed to `Requests`, with this expression in *Inputs*:
+```
+if(contains(string(body('Get_file_content')), '$content'), json(base64ToString(body('Get_file_content')?['$content'])), body('Get_file_content'))?['requests']
 ```
 
-This creates the **Grade Review Tracker** list with all columns, plus the **Grade Review Files**
-document library where roll-up PDFs and gradebook CSVs go (`<term>/<course>/...`). Running it again
-only adds what is missing.
+**Action 3:** **Initialize variable**: Name `responses`, Type **Array**, Value `[]`
 
-Then, in settings:
+**Action 4:** **Apply to each**, over `outputs('Requests')`. Leave concurrency **off**, because
+requests must run in order. Inside it:
 
-- **Tracker list → Attachments:** leave enabled. This is where course directors attach the CAR.
-- **Tracker list → Advanced settings → Item-level permissions:** set Read and Edit to *All items*.
-  You create the rows, so the default per-user restriction would hide them from instructors.
-- **Grade Review Files library → Permissions:** stop inheriting. Give access only to the course
-  directors, the XO and the Dept Head (the files contain student grades). Versioning is on by default,
-  so each resubmission keeps the earlier versions.
+- **Send an HTTP request to SharePoint**
+  - Site Address: the department site
+  - Method: *Enter custom value* → `items('Apply_to_each')?['method']`
+  - Uri: `items('Apply_to_each')?['uri']`
+  - Headers: switch to text mode → `items('Apply_to_each')?['headers']`
+  - Body: `items('Apply_to_each')?['body']`
+- **Append to array variable**: Name `responses`, Value:
+  ```
+  {"status": @{outputs('Send_an_HTTP_request_to_SharePoint')?['statusCode']}, "body": @{body('Send_an_HTTP_request_to_SharePoint')}}
+  ```
+  Use the expression editor for the two `@{...}` parts. **Configure run after:** tick both
+  *is successful* and *has failed*, so errors are reported back instead of stopping the flow.
 
-## 3. Views
+**Action 5:** SharePoint **Create file**
+- Site Address: the department site; Folder Path: your folder path from step 1 + `/_bridge/inbox`
+  (e.g. `/Shared Documents/Grade Review/_bridge/inbox`, or `/Grade Review Files/_bridge/inbox`)
+- File Name: `{FilenameWithExtension}` (from the trigger)
+- File Content: `string(variables('responses'))`
+- **Configure run after:** *Apply to each* is successful **or** has failed
+
+**Action 6:** SharePoint **Delete file**: File Identifier = `Identifier` (from the trigger)
+
+Save and turn the flow on.
+
+## 3. Test the bridge, then create the list
+
+```powershell
+grade-review bridge-test     # should print: Bridge works: connected to site '...'
+grade-review setup-list      # creates "Grade Review Tracker" with all columns
+grade-review sync --dry-run  # shows what would be created
+grade-review sync            # fills the list (Course Director set when Blackboard makes it unambiguous)
+```
+
+If `bridge-test` times out:
+- Check that OneDrive shows the folder as synced.
+- Check that a file appeared in `_bridge/outbox` on the website.
+- Look at the flow's run history for errors.
+
+## 4. List settings
+
+- **Attachments:** leave enabled. Course directors attach the CAR there.
+- **Advanced settings → Item-level permissions:** set Read and Edit to *All items*.
+
+## 5. Views
 
 | View | Filter | For |
 |---|---|---|
@@ -52,17 +136,7 @@ Then, in settings:
 In *My Courses*, show only: Title, Course Name, Status, Percentage Column, Course Director Comments,
 Roll-up PDF, Gradebook CSV, Review Comments, Attachments.
 
-## 4. Flow: fill the Course Director person field
-
-The script knows the course director's email, but Graph can't easily set a *Person* field.
-
-- Trigger: **When an item is created** (Grade Review Tracker)
-- Condition: `Course Director Email` is not empty
-- Action: **Update item**, `Course Director Claims` = `Course Director Email` (also pass `Title` = `Title`)
-
-To assign a course director by hand, pick the person in the *Course Director* column.
-
-## 5. Column formatting
+## 6. Column formatting
 
 *Column header → Column settings → Format this column → Advanced mode.*
 
@@ -86,11 +160,7 @@ director has filled in *Percentage Column* (the name of their gradebook's percen
   "$schema": "https://developer.microsoft.com/json-schemas/sp/v2/column-formatting.schema.json",
   "elmType": "div",
   "children": [
-    {
-      "elmType": "span",
-      "txtContent": "@currentField",
-      "style": { "padding-right": "8px" }
-    },
+    { "elmType": "span", "txtContent": "@currentField", "style": { "padding-right": "8px" } },
     {
       "elmType": "button",
       "txtContent": "Submit",
@@ -105,23 +175,24 @@ director has filled in *Percentage Column* (the name of their gradebook's percen
 }
 ```
 
-## 6. The worker
+## 7. The worker
 
-Run `grade-review worker` on your workstation (or a server later). Every 5 minutes it picks up rows
-with Status = **Submitted** and does the following:
+Run `grade-review worker` on your workstation during grade review. OneDrive must be running and
+you must be signed in to Blackboard. Every 5 minutes it does the following:
 
-1. Pulls each student's percentage (from the row's *Percentage Column*) and letter grade (from the
-   department's *Overall Grade* column), reading merged parent shells rather than their child sections
-   and counting each student once. If a column name doesn't exist, the row goes to **Error**, and
-   *Processing Error* lists the gradebook's actual columns so the course director can correct the name.
-2. Reads the attached CAR for the historical GPA trend.
-3. Uploads the roll-up PDF and gradebook CSV to *Grade Review Files*.
-4. Writes the stats and an *Approval Summary* onto the row and sets Status = **Instructor Review**,
+1. Finds rows with Status = **Submitted**, marks them **Processing** and downloads the attached CARs.
+2. Pulls each student's percentage (from the row's *Percentage Column*) and letter grade (from
+   *Overall Grade*), reading merged parent shells rather than their child sections and counting
+   each student once.
+3. Saves the roll-up PDF and gradebook CSV to `<your folder>/<year> <season>/<course>/` (e.g. `2026 Fall/CS471/`).
+4. Writes the stats and *Approval Summary* to the row and sets Status = **Instructor Review**,
    which starts the approval flow.
 
-If something fails, Status = **Error** with the reason in *Processing Error*. Fix it, then click Submit again.
+If something fails, Status = **Error** with the reason in *Processing Error*. For example, a wrong
+column name produces a list of the gradebook's actual columns. The course director fixes it and
+clicks Submit again.
 
-## 7. Flow: approvals (Course Director → XO → Dept Head)
+## 8. Flow: approvals (Course Director → XO → Dept Head)
 
 Create an automated cloud flow:
 
@@ -136,7 +207,7 @@ Under *Settings → Trigger conditions*, add:
 
 - **Start and wait for an approval**: *Approve/Reject – First to respond*
   - Title: `Confirm grade roll-up: @{Title} @{Term}`
-  - Assigned to: `Course Director Email`
+  - Assigned to: `Course Director Email` (the Person column's email)
   - Details: `Approval Summary`
   - Item link: `Roll-up PDF`, Item link description: `Open roll-up PDF`
 - **Condition** `Outcome` is equal to `Approve`
@@ -148,22 +219,18 @@ Under *Settings → Trigger conditions*, add:
 **Step 2: XO verifies against Blackboard.** The same pattern, with:
 
 - Assigned to: the XO's email
-- Details: `Please compare against Blackboard: @{Blackboard Course}` followed by a blank line, then `Approval Summary`
+- Details: `Please compare against Blackboard: @{Blackboard Course}`, then a blank line, then `Approval Summary`
 - Yes: Status = `Dept Head Review`, XO Approved By/On. No: Status = `Returned`, comments prefixed `XO:`
 
 **Step 3: Department Head approves.** The same pattern, with:
 
 - Title: `Grade approval required - @{Title} | @{Term} Final`
 - Assigned to: the Dept Head's email
-- Details:
-  `**XO verification:** complete (@{XO approver name}, @{XO response date})`, a blank line, then `Approval Summary`
+- Details: `**XO verification:** complete (@{XO approver name}, @{XO response date})`, a blank line,
+  then `Approval Summary`
 - Yes: Status = `Approved`, Dept Head Approved By/On. No: Status = `Returned`, comments prefixed `Dept Head:`
 
 Every *Update item* action also needs `Title` = `Title` (a required field).
-
-Approvers get an actionable email and a Teams card with Approve/Reject and a comment box, like the
-prototype. Approvals render basic markdown, so the summary shows as bold labels and bullet lists.
-The full visual roll-up (charts) is the linked PDF.
 
 **On resubmission** (after Returned): the course director fixes the issue and clicks Submit. The worker
 rebuilds the roll-up (Submission Version + 1), and the chain starts again from Step 1.

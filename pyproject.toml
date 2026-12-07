@@ -10,7 +10,6 @@ requires-python = ">=3.11"
 dependencies = [
     "selenium>=4.20",
     "requests>=2.31",
-    "msal>=1.28",
     "pdfplumber>=0.11",
     "reportlab>=4.0",
 ]

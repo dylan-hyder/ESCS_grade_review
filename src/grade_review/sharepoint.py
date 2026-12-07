@@ -1,182 +1,149 @@
-"""Minimal SharePoint client: Microsoft Graph for lists/files, SharePoint REST for attachments.
+"""SharePoint access with no app registration.
 
-Graph cannot read list-item attachments (where instructors attach the CAR), so
-those two calls go to the SharePoint REST API using the same sign-in.
+- List operations: SharePoint REST requests sent through the Power Automate bridge
+  (see bridge.py), batched so each sync/worker pass needs only a few round trips.
+- Files (roll-up PDFs, CSVs): written straight into the OneDrive-synced library folder.
 """
 
 from __future__ import annotations
 
-import os
-import time
-from urllib.parse import quote, urlparse
+from pathlib import Path
+from typing import Callable, Iterable
+from urllib.parse import quote
 
-import msal
-import requests
-
+from .bridge import Bridge, Response
 from .config import Config
+from .schema import Column
+
+JSON_HEADERS = {
+    "Accept": "application/json;odata=nometadata",
+    "Content-Type": "application/json;odata=nometadata",
+}
 
 
-class GraphError(RuntimeError):
+class SharePointError(RuntimeError):
     pass
 
 
-class SharePointClient:
-    def __init__(self, cfg: Config):
+def _q(text: str) -> str:
+    """Escape a string for a single-quoted OData literal."""
+    return text.replace("'", "''")
+
+
+_SAFE = "'=(),/*"
+
+
+def _query(**params: str | None) -> str:
+    parts = ["$" + k + "=" + quote(v, safe=_SAFE) for k, v in params.items() if v]
+    return "?" + "&".join(parts) if parts else ""
+
+
+class SharePoint:
+    def __init__(self, cfg: Config, bridge: Bridge | None = None, progress: Callable[[str], None] = print):
         sp = cfg.sharepoint
-        if not sp.configured:
-            raise GraphError(
-                "SharePoint is not configured in config.toml ([sharepoint] tenant_id, client_id, "
-                "site_hostname, site_path). Use `sync --csv` / `rollup` until it is."
+        if not sp.library_local_path:
+            raise SharePointError(
+                "Set [sharepoint] library_local_path (the OneDrive-synced folder of the 'Grade Review Files' "
+                "library) and library_url in config.toml. See docs/sharepoint-setup.md."
             )
-        self.sp = sp
-        self.base = sp.graph_base.rstrip("/")
-        self.site_url = f"https://{sp.site_hostname}/{sp.site_path.strip('/')}"
-        graph_resource = "{0.scheme}://{0.netloc}".format(urlparse(self.base))
-        authority = f"{sp.authority_host.rstrip('/')}/{sp.tenant_id}"
-        self._http = requests.Session()
-        self._site_id: str | None = None
-        self._list_ids: dict[str, str] = {}
-        self._drive_ids: dict[str, str] = {}
+        self.list_title = sp.list_name
+        self.library_root = Path(sp.library_local_path)
+        self.library_url = sp.library_url.rstrip("/")
+        self.bridge = bridge or Bridge(self.library_root, timeout=sp.bridge_timeout_seconds, progress=progress)
 
-        if sp.auth_mode == "app":
-            secret = os.environ.get("GRADE_REVIEW_CLIENT_SECRET")
-            if not secret:
-                raise GraphError("auth_mode='app' needs the GRADE_REVIEW_CLIENT_SECRET environment variable.")
-            self._app = msal.ConfidentialClientApplication(sp.client_id, client_credential=secret, authority=authority)
-            self._graph_scopes = [f"{graph_resource}/.default"]
-            self._sp_scopes = None  # SharePoint REST app-only requires a certificate, not a secret
-        else:
-            cfg.data_dir.mkdir(parents=True, exist_ok=True)
-            self._cache_file = cfg.data_dir / "msal_cache.json"
-            self._cache = msal.SerializableTokenCache()
-            if self._cache_file.exists():
-                self._cache.deserialize(self._cache_file.read_text(encoding="utf-8"))
-            self._app = msal.PublicClientApplication(sp.client_id, authority=authority, token_cache=self._cache)
-            self._graph_scopes = [f"{graph_resource}/Sites.Manage.All"]
-            self._sp_scopes = [f"https://{sp.site_hostname}/AllSites.Read"]
-
-    # ---- auth --------------------------------------------------------------
-    def _token(self, scopes: list[str]) -> str:
-        if isinstance(self._app, msal.ConfidentialClientApplication):
-            result = self._app.acquire_token_for_client(scopes=scopes)
-        else:
-            result = None
-            accounts = self._app.get_accounts()
-            if accounts:
-                result = self._app.acquire_token_silent(scopes, account=accounts[0])
-            if not result:
-                flow = self._app.initiate_device_flow(scopes=scopes)
-                if "user_code" not in flow:
-                    raise GraphError(f"Could not start Microsoft sign-in: {flow}")
-                print(flow["message"])  # "To sign in, use a web browser to open ... and enter the code ..."
-                result = self._app.acquire_token_by_device_flow(flow)
-            if self._cache.has_state_changed:
-                self._cache_file.write_text(self._cache.serialize(), encoding="utf-8")
-        if "access_token" not in result:
-            raise GraphError(f"Microsoft sign-in failed: {result.get('error_description', result)}")
-        return result["access_token"]
-
-    def _send(self, method: str, url: str, scopes: list[str], raw: bool = False, **kwargs):
-        extra_headers = kwargs.pop("headers", {})
-        for attempt in range(5):
-            headers = {"Authorization": f"Bearer {self._token(scopes)}", **extra_headers}
-            r = self._http.request(method, url, headers=headers, timeout=120, **kwargs)
-            if r.status_code in (429, 503) and attempt < 4:
-                time.sleep(int(r.headers.get("Retry-After", 2 ** attempt)))
-                continue
-            if not r.ok:
-                raise GraphError(f"{method} {url} -> HTTP {r.status_code}: {r.text[:500]}")
-            if raw:
-                return r.content
-            return r.json() if r.content else {}
-        raise GraphError(f"{method} {url}: gave up after retries")
-
-    def request(self, method: str, path: str, **kwargs) -> dict:
-        url = path if path.startswith("http") else self.base + path
-        return self._send(method, url, self._graph_scopes, **kwargs)
-
-    # ---- site / lists ------------------------------------------------------
+    # ---- request builders (pure) -----------------------------------------
     @property
-    def site_id(self) -> str:
-        if not self._site_id:
-            path = "/" + self.sp.site_path.strip("/")
-            self._site_id = self.request("GET", f"/sites/{self.sp.site_hostname}:{path}")["id"]
-        return self._site_id
+    def list_api(self) -> str:
+        return f"_api/web/lists/getbytitle('{_q(self.list_title)}')"
 
-    def find_list(self, name: str) -> str | None:
-        if name in self._list_ids:
-            return self._list_ids[name]
-        data = self.request("GET", f"/sites/{self.site_id}/lists", params={"$select": "id,displayName"})
-        for lst in data.get("value", []):
-            if lst["displayName"].lower() == name.lower():
-                self._list_ids[name] = lst["id"]
-                return lst["id"]
-        return None
+    @staticmethod
+    def req(method: str, uri: str, body: dict | None = None, merge: bool = False) -> dict:
+        headers = dict(JSON_HEADERS)
+        if merge:
+            headers.update({"X-HTTP-Method": "MERGE", "IF-MATCH": "*"})
+        return {"method": method, "uri": uri, "headers": headers, "body": body if body is not None else ""}
 
-    def create_list(self, name: str, columns: list[dict], template: str = "genericList") -> str:
-        body = {"displayName": name, "list": {"template": template}}
-        if columns:
-            body["columns"] = columns
-        list_id = self.request("POST", f"/sites/{self.site_id}/lists", json=body)["id"]
-        self._list_ids[name] = list_id
-        return list_id
+    def web_req(self) -> dict:
+        return self.req("GET", "_api/web?$select=Title,Url")
 
-    def column_names(self, list_id: str) -> set[str]:
-        data = self.request("GET", f"/sites/{self.site_id}/lists/{list_id}/columns", params={"$select": "name"})
-        return {c["name"] for c in data.get("value", [])}
+    def fields_req(self) -> dict:
+        return self.req("GET", f"{self.list_api}/fields{_query(select='InternalName', filter='Hidden eq false')}")
 
-    def add_column(self, list_id: str, column: dict) -> None:
-        self.request("POST", f"/sites/{self.site_id}/lists/{list_id}/columns", json=column)
+    def create_list_req(self) -> dict:
+        return self.req("POST", "_api/web/lists", {"Title": self.list_title, "BaseTemplate": 100})
 
-    def list_items(self, list_id: str) -> list[dict]:
-        """All items as {'id': ..., 'fields': {...}}."""
-        items: list[dict] = []
-        url = f"/sites/{self.site_id}/lists/{list_id}/items?expand=fields&$top=500"
-        while url:
-            data = self.request("GET", url)
-            items.extend({"id": i["id"], "fields": i.get("fields", {})} for i in data.get("value", []))
-            url = data.get("@odata.nextLink")
-        return items
+    def create_field_req(self, column: Column) -> dict:
+        # Options 24 = keep our internal name (8) + add to the default view (16)
+        return self.req("POST", f"{self.list_api}/fields/CreateFieldAsXml",
+                        {"parameters": {"SchemaXml": column.schema_xml(), "Options": 24}})
 
-    def get_item(self, list_id: str, item_id: str) -> dict:
-        i = self.request("GET", f"/sites/{self.site_id}/lists/{list_id}/items/{item_id}?expand=fields")
-        return {"id": i["id"], "fields": i.get("fields", {})}
+    def items_req(self, select: Iterable[str], filter: str | None = None, expand: Iterable[str] = ()) -> dict:
+        q = _query(top="5000", select=",".join(select), filter=filter, expand=",".join(expand) or None)
+        return self.req("GET", f"{self.list_api}/items{q}")
 
-    def create_item(self, list_id: str, fields: dict) -> str:
-        return self.request("POST", f"/sites/{self.site_id}/lists/{list_id}/items", json={"fields": fields})["id"]
+    def create_item_req(self, fields: dict) -> dict:
+        return self.req("POST", f"{self.list_api}/items", fields)
 
-    def update_item(self, list_id: str, item_id: str, fields: dict) -> None:
-        self.request("PATCH", f"/sites/{self.site_id}/lists/{list_id}/items/{item_id}/fields", json=fields)
+    def update_item_req(self, item_id: int | str, fields: dict) -> dict:
+        return self.req("POST", f"{self.list_api}/items({int(item_id)})", fields, merge=True)
 
-    # ---- attachments (SharePoint REST) ------------------------------------
-    def _sp_rest(self, path: str, raw: bool = False):
-        if self._sp_scopes is None:
-            raise GraphError("Reading list attachments needs auth_mode = 'device' (app-only SharePoint REST requires a certificate).")
-        return self._send("GET", f"{self.site_url}/_api/{path}", self._sp_scopes, raw=raw,
-                          headers={"Accept": "application/json;odata=nometadata"})
+    def ensure_user_req(self, email: str) -> dict:
+        return self.req("POST", "_api/web/ensureuser", {"logonName": f"i:0#.f|membership|{email}"})
 
-    def attachments(self, list_id: str, item_id: str) -> list[dict]:
-        """[{'FileName': ..., 'ServerRelativeUrl': ...}] for a list item."""
-        data = self._sp_rest(f"web/lists(guid'{list_id}')/items({int(item_id)})/AttachmentFiles")
-        return data.get("value", [])
+    def file_req(self, server_relative_url: str) -> dict:
+        return self.req("GET", f"_api/web/GetFileByServerRelativeUrl('{quote(_q(server_relative_url))}')/$value")
 
-    def download_attachment(self, server_relative_url: str) -> bytes:
-        quoted = quote(server_relative_url.replace("'", "''"))
-        return self._sp_rest(f"web/GetFileByServerRelativeUrl('{quoted}')/$value", raw=True)
+    # ---- execution ---------------------------------------------------------
+    def run(self, requests: list[dict], check: bool = True) -> list[Response]:
+        responses = self.bridge.call(requests)
+        if check:
+            failed = [(rq, rs) for rq, rs in zip(requests, responses) if not rs.ok]
+            if failed:
+                details = "; ".join(f"{rq['method']} {rq['uri'][:90]} -> {rs.status}: {rs.error_text()}" for rq, rs in failed[:3])
+                raise SharePointError(f"{len(failed)} SharePoint request(s) failed: {details}")
+        return responses
 
-    # ---- document library (Graph) -----------------------------------------
-    def ensure_library(self, name: str) -> str:
-        """Drive id for a document library, creating the library if needed."""
-        if name in self._drive_ids:
-            return self._drive_ids[name]
-        list_id = self.find_list(name) or self.create_list(name, [], template="documentLibrary")
-        drive_id = self.request("GET", f"/sites/{self.site_id}/lists/{list_id}/drive")["id"]
-        self._drive_ids[name] = drive_id
-        return drive_id
+    # ---- high level ------------------------------------------------------
+    def ping(self) -> dict:
+        return self.run([self.web_req()])[0].body
 
-    def upload(self, drive_id: str, path: str, content: bytes, content_type: str) -> str:
-        """Upload (or overwrite; the library keeps version history) a file < 4 MB; returns its web URL."""
-        encoded = quote(path.strip("/"))
-        item = self.request("PUT", f"/drives/{drive_id}/root:/{encoded}:/content",
-                            data=content, headers={"Content-Type": content_type})
-        return item["webUrl"]
+    def setup(self, columns: list[Column]) -> tuple[bool, list[str]]:
+        """Create the tracker list and any missing columns. Returns (list_created, columns_added)."""
+        resp = self.run([self.fields_req()], check=False)[0]
+        created = False
+        if resp.status == 404:
+            self.run([self.create_list_req()])
+            have: set[str] = set()
+            created = True
+        elif resp.ok:
+            have = {f["InternalName"] for f in resp.body.get("value", [])}
+        else:
+            raise SharePointError(f"Could not read list '{self.list_title}': {resp.status} {resp.error_text()}")
+        missing = [c for c in columns if c.name not in have]
+        if missing:
+            self.run([self.create_field_req(c) for c in missing])
+        return created, [c.name for c in missing]
+
+    def items(self, select: Iterable[str], filter: str | None = None, expand: Iterable[str] = ()) -> list[dict]:
+        resp = self.run([self.items_req(select, filter, expand)], check=False)[0]
+        if resp.status == 404:
+            raise SharePointError(f"List '{self.list_title}' not found; run `grade-review setup-list`.")
+        if not resp.ok:
+            raise SharePointError(f"Reading '{self.list_title}' failed: {resp.status} {resp.error_text()}")
+        return resp.body.get("value", [])
+
+    def ensure_users(self, emails: Iterable[str]) -> dict[str, int]:
+        """email -> SharePoint user id (for Person columns). Unknown people are skipped."""
+        emails = sorted({e.lower() for e in emails if e})
+        if not emails:
+            return {}
+        responses = self.run([self.ensure_user_req(e) for e in emails], check=False)
+        return {e: r.body["Id"] for e, r in zip(emails, responses) if r.ok and isinstance(r.body, dict) and "Id" in r.body}
+
+    # ---- files (OneDrive-synced library) ------------------------------------
+    def write_file(self, relative_path: str, data: bytes) -> str:
+        """Save into the synced library; OneDrive uploads it. Returns its SharePoint URL."""
+        path = self.library_root / relative_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return f"{self.library_url}/{quote(relative_path.replace(chr(92), '/'))}"

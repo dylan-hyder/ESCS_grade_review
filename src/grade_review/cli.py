@@ -11,8 +11,9 @@ from .blackboard import BlackboardError, match_term
 from .config import load_config
 from .rollup import approval_markdown
 from .schema import COLUMNS
-from .sharepoint import GraphError, SharePointClient
-from .sync import collect, plan_sync, write_csv
+from .bridge import BridgeError
+from .sharepoint import SharePoint, SharePointError
+from .sync import collect, push_to_sharepoint, write_csv
 from .terms import parse_term
 
 
@@ -30,23 +31,20 @@ def cmd_terms(args) -> None:
         print(f"{t.name:40}  externalId={t.external_id:20}  id={t.id}")
 
 
+def cmd_bridge_test(args) -> None:
+    cfg = load_config(args.config)
+    sp = SharePoint(cfg)
+    web = sp.ping()
+    print(f"Bridge works: connected to site '{web.get('Title')}' ({web.get('Url')}).")
+
+
 def cmd_setup_list(args) -> None:
     cfg = load_config(args.config)
-    sp = SharePointClient(cfg)
+    sp = SharePoint(cfg)
+    created, added = sp.setup(COLUMNS)
     name = cfg.sharepoint.list_name
-    list_id = sp.find_list(name)
-    if list_id is None:
-        sp.create_list(name, COLUMNS)
-        print(f"Created list '{name}' with {len(COLUMNS)} columns.")
-    else:
-        have = sp.column_names(list_id)
-        missing = [c for c in COLUMNS if c["name"] not in have]
-        for col in missing:
-            sp.add_column(list_id, col)
-            print(f"  added column {col['name']}")
-        print(f"List '{name}' exists; {len(missing)} column(s) added.")
-    sp.ensure_library(cfg.sharepoint.library_name)
-    print(f"Document library '{cfg.sharepoint.library_name}' is ready.")
+    print(f"Created list '{name}'." if created else f"List '{name}' exists.")
+    print(f"Added {len(added)} column(s){': ' + ', '.join(added) if added else ''}.")
 
 
 def _scope(client, args):
@@ -75,22 +73,9 @@ def cmd_sync(args) -> None:
         print(f"\nWrote {write_csv(records, args.csv)}")
         return
 
-    sp = SharePointClient(cfg)
-    list_id = sp.find_list(cfg.sharepoint.list_name)
-    if list_id is None:
-        raise GraphError(f"List '{cfg.sharepoint.list_name}' not found. Run `grade-review setup-list` first.")
-    plan = plan_sync(records, sp.list_items(list_id))
-    print(f"\nSharePoint: {len(plan.creates)} to create, {len(plan.updates)} to update.")
-    for item in plan.missing_in_bb:
-        print(f"  ! In SharePoint but not in Blackboard (left alone): {item['fields'].get('Title')}")
-    if args.dry_run:
-        print("Dry run: nothing written.")
-        return
-    for fields in plan.creates:
-        sp.create_item(list_id, fields)
-    for item_id, fields in plan.updates:
-        sp.update_item(list_id, item_id, fields)
-    print("Done.")
+    print()
+    push_to_sharepoint(SharePoint(cfg), records, dry_run=args.dry_run)
+    print("Dry run: nothing written." if args.dry_run else "Done.")
 
 
 def cmd_rollup(args) -> None:
@@ -155,7 +140,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("login", help="log in to Blackboard in a browser window and save the session").set_defaults(func=cmd_login)
     sub.add_parser("terms", help="list Blackboard terms").set_defaults(func=cmd_terms)
-    sub.add_parser("setup-list", help="create/upgrade the SharePoint tracker list and file library").set_defaults(func=cmd_setup_list)
+    sub.add_parser("bridge-test", help="check the OneDrive + Power Automate bridge to SharePoint").set_defaults(func=cmd_bridge_test)
+    sub.add_parser("setup-list", help="create/upgrade the SharePoint tracker list").set_defaults(func=cmd_setup_list)
 
     s = sub.add_parser("sync", help="pull Current Courses from Blackboard into the tracker list")
     s.add_argument("--term", help='optional: a specific (past) term instead of Current Courses')
@@ -183,7 +169,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         args.func(args)
-    except (BlackboardError, GraphError, FileNotFoundError, ValueError, RuntimeError) as e:
+    except (BlackboardError, BridgeError, SharePointError, FileNotFoundError, ValueError, RuntimeError) as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
