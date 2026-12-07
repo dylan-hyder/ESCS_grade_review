@@ -229,7 +229,6 @@ def render_pdf(r: Rollup) -> bytes:
     meta = [f"Course Director: {escape(r.course_director or 'not assigned')}"]
     if r.instructors:
         meta.append(f"Instructors: {escape(', '.join(r.instructors))}")
-    meta.append(f"Sections: {r.sections}")
     meta.append(f"Submission version: {r.submission_version}")
 
     story: list = [
@@ -277,7 +276,9 @@ def render_pdf(r: Rollup) -> bytes:
     story.append(_p(escape(r.comments) if r.comments else "No comments provided.", "body"))
     story.append(Spacer(1, 10))
 
-    sources = f"Grades: Blackboard gradebook column(s) {escape(', '.join(sorted(set(r.grade_columns))) or 'n/a')}."
+    columns = " and ".join(f"'{c}'" for c in r.grade_columns) or "n/a"
+    shells = "; ".join(r.grade_sources) or "n/a"
+    sources = escape(f"Grades: Blackboard columns {columns} from {shells}.")
     if r.car_term:
         sources += f" History: Course Assessment Report ({r.car_term.long})."
     story.append(_p(sources + " Std. deviation is the sample standard deviation of final percentages.", "small"))

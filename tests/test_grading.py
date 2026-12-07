@@ -91,8 +91,8 @@ def test_term_ordering():
 
 
 def test_decode_term_code():
-    assert decode_term_code("202620-G-DFCS-COMPSCI471-800").long == "Spring 2026"
-    assert decode_term_code("202610-G-DFCS-COMPSCI110").long == "Fall 2025"
-    assert decode_term_code("202630-X") .long == "Summer 2026"
+    assert decode_term_code("202620-G-DFCS-COMPSCI471-800").long == "Fall 2026"     # Blackboard: "2026 FALL"
+    assert decode_term_code("202730-G-DFCS-COMPSCI110-KBRAUN").long == "Spring 2027"  # Blackboard: "Spring 2027"
+    assert decode_term_code("202610-X").long == "Summer 2026"
     assert decode_term_code("COMPSCI110") is None
     assert decode_term_code("202699-G-DFCS-X") is None

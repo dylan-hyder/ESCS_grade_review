@@ -9,7 +9,7 @@ Blackboard and builds a one-page roll-up (current grades + historical GPA trend)
 | Who | What they do |
 |---|---|
 | **Admin** | `grade-review sync`: one tracker row per course in Blackboard's *Current Courses* (sections merged) |
-| **Course director** | Opens **My Courses**, attaches last offering's CAR, adds comments, clicks **Submit** |
+| **Course director** | Opens **My Courses**, enters their gradebook's percentage column name, attaches last offering's CAR, adds comments, clicks **Submit** |
 | **Worker** (`grade-review worker`) | Pulls final grades from Blackboard, reads the CAR's GPA history, uploads the roll-up PDF and CSV, sets *Instructor Review* |
 | **Course director → XO → Dept Head** | Approve or reject in Outlook/Teams (Power Automate Approvals); each step updates the row |
 
@@ -27,10 +27,11 @@ window (SSO as usual); the code never sees a password and keeps only the session
 The **historical trend** comes from the CAR. A CAR's section 4 (its own offering) plus its
 "last five offerings" table gives six data points, so last offering's CAR is all that's needed.
 
-**Grades are read, not calculated.** By department policy every gradebook has a percentage column
-and a letter-grade column with standard names (`percent_column_name` / `letter_column_name` in
-`config.toml`). The review uses exactly those values, so it matches what the XO sees in Blackboard.
-Students enrolled in more than one shell (for example a merged parent course) are counted once.
+**Grades are read, not calculated.** The letter grade comes from each gradebook's *Overall Grade*
+column; the percentage comes from the column the course director names in *Percentage Column* on
+their tracker row. The review uses exactly those values, so it matches what the XO sees in Blackboard.
+For Blackboard merged courses, grades are read from the parent shell (not its child sections), and
+each student is counted once.
 GPA points: A 4.0, A- 3.7, B+ 3.3, B 3.0, B- 2.7, C+ 2.3, C 2.0, C- 1.7, D 1.0, F 0.
 
 ## Status
@@ -58,7 +59,7 @@ grade-review terms                                   # list term names
 
 # Works now, no SharePoint needed
 grade-review sync --csv output\courses.csv                 # Current Courses -> CSV
-grade-review rollup --course CS471 --car C:\path\CS471_CAR_S25.pdf
+grade-review rollup --course CS471 --percent-column "Final Grade" --car C:\path\CS471_CAR_S25.pdf
 
 # Once the app registration exists
 grade-review setup-list

@@ -75,12 +75,19 @@ def build_review(
     comments: str = "",
     submission_version: int = 1,
     notes: list[str] | None = None,
+    percent_column: str = "",
 ) -> ReviewOutput:
     car, car_notes = load_car(car_bytes, car_filename)
     labels = section_labels if len(section_labels) == len(course_pks) else course_pks
     bb = cfg.blackboard
-    grades, merge_notes = fetch_grades(client, zip(course_pks, labels), bb.percent_column_name, bb.letter_column_name)
-    columns = [bb.percent_column_name, bb.letter_column_name]
+    percent_column = (percent_column or bb.percent_column_name).strip()
+    if not percent_column:
+        raise ValueError(
+            "No percentage column given. Enter your gradebook's percentage column name in "
+            "'Percentage Column' on the course's row, then click Submit again."
+        )
+    pull = fetch_grades(client, zip(course_pks, labels), percent_column, bb.letter_column_name)
+    grades = pull.grades
     rollup = build_rollup(
         course_code=course_code,
         course_name=course_name,
@@ -89,11 +96,11 @@ def build_review(
         car=car,
         instructors=instructors,
         course_director=course_director,
-        sections=len(course_pks),
-        grade_columns=columns,
+        grade_columns=[percent_column, bb.letter_column_name],
+        grade_sources=pull.sources,
         comments=comments,
         submission_version=submission_version,
-        notes=(notes or []) + merge_notes + car_notes,
+        notes=(notes or []) + pull.notes + car_notes,
     )
     return ReviewOutput(rollup, grades, render_pdf(rollup), grades_csv(grades))
 
@@ -177,6 +184,7 @@ class Worker:
                 instructors=_names_from_instructors(f.get("Instructors", "")),
                 course_director=_director_name(f),
                 comments=f.get("CourseDirectorComments") or "",
+                percent_column=f.get("PercentColumn") or "",
                 submission_version=version,
                 notes=notes,
             )

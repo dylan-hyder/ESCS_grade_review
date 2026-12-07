@@ -75,6 +75,7 @@ class Course:
     term_id: str = ""
     external_id: str = ""
     instructors: list[Person] = field(default_factory=list)
+    students: int = 0          # active students (filled in by sync)
 
     @classmethod
     def from_api(cls, d: dict) -> "Course":

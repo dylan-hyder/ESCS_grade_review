@@ -67,7 +67,7 @@ def cmd_sync(args) -> None:
     print(f"\nFound {len(records)} course(s); {len(no_director)} need a course director assigned.")
     for r in records:
         sections = ", ".join(c.course_id for c in r.courses)
-        print(f"  {r.term.short:4} {r.key:12} {len(r.courses)} section(s): {sections}")
+        print(f"  {r.term.id:6} {r.key:14} {len(r.courses)} section(s): {sections}")
     for r in no_director:
         print(f"  ! {r.key}: no course director: {r.instructors_text or 'no instructors found'}")
 
@@ -121,6 +121,7 @@ def cmd_rollup(args) -> None:
         instructors=[p.display_name for p in rec.instructors],
         course_director=rec.course_director.display_name if rec.course_director else "",
         comments=args.comments or "",
+        percent_column=args.percent_column or "",
     )
     dest = Path(args.out) / out.folder
     dest.mkdir(parents=True, exist_ok=True)
@@ -166,6 +167,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--course", required=True, help="course key, e.g. CS471")
     r.add_argument("--term", help="optional: a specific (past) term instead of Current Courses")
     r.add_argument("--car", help="path to the course's most recent CAR (PDF) for the historical trend")
+    r.add_argument("--percent-column", help="name of the gradebook's percentage column, e.g. \"Final Grade\"")
     r.add_argument("--comments", help="course director comments to include")
     r.add_argument("--out", default="output", help="output folder (default: ./output, git-ignored)")
     r.set_defaults(func=cmd_rollup)

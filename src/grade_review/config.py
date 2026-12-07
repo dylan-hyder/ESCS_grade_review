@@ -26,9 +26,11 @@ class BlackboardConfig:
     subject_aliases: dict[str, str] = field(default_factory=dict)
     course_key_overrides: dict[str, str] = field(default_factory=dict)
     term_codes: dict[str, list] = field(default_factory=dict)
-    # Department-standard gradebook column names (exact, case-insensitive).
-    percent_column_name: str = "Final Percentage"
-    letter_column_name: str = "Final Letter Grade"
+    # Gradebook columns (exact names, case-insensitive). The letter column is department-wide;
+    # the percentage column is named by each course director on their tracker row, and this
+    # value is only a fallback (blank = require it on the row).
+    letter_column_name: str = "Overall Grade"
+    percent_column_name: str = ""
 
     def __post_init__(self) -> None:
         self.base_url = self.base_url.rstrip("/")

@@ -30,14 +30,15 @@ def test_course_key_overrides_split_honors_section():
     assert course_key("202620-G-DFCS-COMPSCI110", DFCS, aliases, overrides) == "CS110"
     assert course_key("202620-G-DFCS-COMPSCI110-801", DFCS, aliases, overrides) == "CS110"
     assert course_key("202620-G-DFCS-COMPSCI471-800", DFCS) == "COMPSCI471"
+    assert course_key("202620-G-DFCS-DATASCI364-M2A", DFCS, {"DATASCI": "DS"}) == "DS364"
 
 
 def test_resolve_term_prefers_blackboard_name():
     c = Course("_1", "202620-G-DFCS-COMPSCI471-800", "x", term_id="_9_1")
-    assert resolve_term(c, {"_9_1": Term("_9_1", "SP26", "Spring 2026")}).name == "Spring 2026"
-    assert resolve_term(c, {"_9_1": Term("_9_1", "X", "Academic Year 2026")}).name == "Spring 2026"   # falls back to prefix
+    assert resolve_term(c, {"_9_1": Term("_9_1", "", "2026 FALL")}).name == "Fall 2026"
+    assert resolve_term(c, {"_9_1": Term("_9_1", "X", "Academic Year 2026")}).name == "Fall 2026"   # falls back to prefix
     t = resolve_term(c, {})
-    assert (t.id, t.name) == ("S26", "Spring 2026")
+    assert (t.id, t.name) == ("F26", "Fall 2026")
 
 
 def test_course_key_grouping():

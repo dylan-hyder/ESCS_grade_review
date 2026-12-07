@@ -22,8 +22,8 @@ class Rollup:
     history: list[HistoryPoint]                # prior offerings, oldest first
     instructors: list[str] = field(default_factory=list)
     course_director: str = ""
-    sections: int = 1
     grade_columns: list[str] = field(default_factory=list)
+    grade_sources: list[str] = field(default_factory=list)   # Blackboard shells read
     comments: str = ""
     submission_version: int = 1
     car_term: TermLabel | None = None
@@ -64,8 +64,8 @@ def build_rollup(
     car: CarData | None,
     instructors: list[str] | None = None,
     course_director: str = "",
-    sections: int = 1,
     grade_columns: list[str] | None = None,
+    grade_sources: list[str] | None = None,
     comments: str = "",
     submission_version: int = 1,
     notes: list[str] | None = None,
@@ -110,8 +110,8 @@ def build_rollup(
         history=select_history(car, term),
         instructors=instructors or [],
         course_director=course_director,
-        sections=sections,
         grade_columns=grade_columns or [],
+        grade_sources=grade_sources or [],
         comments=comments,
         submission_version=submission_version,
         car_term=car.term if car else None,

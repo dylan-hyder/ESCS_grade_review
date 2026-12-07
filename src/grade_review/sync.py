@@ -11,6 +11,7 @@ from typing import Callable, Iterable
 
 from .blackboard import BlackboardClient, Course, Person, Term, filter_courses
 from .config import Config
+from .gradebook import active_students
 from .schema import SYNC_OWNED_FIELDS
 from .terms import decode_term_code, parse_term
 
@@ -135,19 +136,24 @@ def collect(
 
     if only_key:
         courses = [c for c in courses if normalize_key(key_of(c)) == normalize_key(only_key)]
-    roles = list(bb.instructor_roles) + ([bb.course_director_role] if bb.course_director_role else [])
+    roles = {r.lower() for r in bb.instructor_roles} | ({bb.course_director_role.lower()} if bb.course_director_role else set())
     terms_by_id = {t.id: t for t in client.terms()}
 
     groups: dict[tuple[str, str], tuple[Term, list[Course]]] = {}
     for i, course in enumerate(courses, 1):
         progress(f"[{i}/{len(courses)}] {course.course_id}")
-        course.instructors = client.course_members(course.pk, roles)
+        members = client.course_members(course.pk)
+        course.instructors = [p for p in members if p.role.lower() in roles]
+        course.students = len(active_students(members))
         course_term = resolve_term(course, terms_by_id, bb.term_codes)
         groups.setdefault((course_term.id, key_of(course)), (course_term, []))[1].append(course)
 
     records = []
-    for (_, key) in sorted(groups):
-        course_term, group = groups[(_, key)]
+    for (term_id, key) in sorted(groups):
+        course_term, group = groups[(term_id, key)]
+        if not any(c.students for c in group):
+            progress(f"skipped {key} ({course_term.name}): no students enrolled")
+            continue
         rec = CourseRecord(course_term, key, group, [client.course_url(c.pk) for c in group], None)
         rec.course_director = pick_course_director(rec.instructors, bb.course_director_role)
         records.append(rec)

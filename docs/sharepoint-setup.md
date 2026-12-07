@@ -49,7 +49,7 @@ Then, in settings:
 | Needs Course Director | `Course Director` is empty | Admin, after each sync |
 | Errors | `Status` = `Error` | Admin |
 
-In *My Courses*, show only: Title, Course Name, Status, Course Director Comments,
+In *My Courses*, show only: Title, Course Name, Status, Percentage Column, Course Director Comments,
 Roll-up PDF, Gradebook CSV, Review Comments, Attachments.
 
 ## 4. Flow: fill the Course Director person field
@@ -77,8 +77,9 @@ To assign a course director by hand, pick the person in the *Course Director* co
 }
 ```
 
-**Status** shows a **Submit** button when the row is Not Started, Returned or Error. Clicking it sets
-Status = Submitted; no flow is involved. Otherwise it shows the status as text:
+**Status** shows a **Submit** button when the row is Not Started, Returned or Error **and** the course
+director has filled in *Percentage Column* (the name of their gradebook's percentage column, e.g.
+`Final Grade`). Clicking it sets Status = Submitted; no flow is involved. Otherwise it shows the status as text:
 
 ```json
 {
@@ -97,7 +98,7 @@ Status = Submitted; no flow is involved. Otherwise it shows the status as text:
       "attributes": { "class": "ms-bgColor-themePrimary ms-fontColor-white" },
       "style": {
         "border": "none", "padding": "4px 12px", "border-radius": "4px", "cursor": "pointer",
-        "display": "=if(@currentField == 'Not Started' || @currentField == 'Returned' || @currentField == 'Error', 'inline-block', 'none')"
+        "display": "=if([$PercentColumn] != '' && (@currentField == 'Not Started' || @currentField == 'Returned' || @currentField == 'Error'), 'inline-block', 'none')"
       }
     }
   ]
@@ -109,9 +110,10 @@ Status = Submitted; no flow is involved. Otherwise it shows the status as text:
 Run `grade-review worker` on your workstation (or a server later). Every 5 minutes it picks up rows
 with Status = **Submitted** and does the following:
 
-1. Pulls each student's percentage and letter grade from the department-standard gradebook columns
-   in every section (each student counted once). If a gradebook lacks those columns, the row goes to
-   **Error** and lists the columns it found.
+1. Pulls each student's percentage (from the row's *Percentage Column*) and letter grade (from the
+   department's *Overall Grade* column), reading merged parent shells rather than their child sections
+   and counting each student once. If a column name doesn't exist, the row goes to **Error**, and
+   *Processing Error* lists the gradebook's actual columns so the course director can correct the name.
 2. Reads the attached CAR for the historical GPA trend.
 3. Uploads the roll-up PDF and gradebook CSV to *Grade Review Files*.
 4. Writes the stats and an *Approval Summary* onto the row and sets Status = **Instructor Review**,

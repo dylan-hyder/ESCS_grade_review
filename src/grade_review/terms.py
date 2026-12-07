@@ -34,9 +34,10 @@ class TermLabel:
         return self.short
 
 
-# Course ID prefix "YYYYNN-" -> term. 202620 = Spring 2026 is confirmed; by the same
-# academic-year convention 202610 = Fall 2025 and 202630 = Summer 2026 (assumed).
-DEFAULT_TERM_CODES: dict[str, list] = {"10": ["fall", -1], "20": ["spring", 0], "30": ["summer", 0]}
+# Course ID prefix "YYYYNN-" -> term, used only when a course's Blackboard term name doesn't say.
+# Matches Blackboard's own assignments: 202620-* courses are in "2026 FALL" and 202730-* in
+# "Spring 2027", so 20 = Fall and 30 = Spring of the same year. 10 = Summer is assumed.
+DEFAULT_TERM_CODES: dict[str, list] = {"10": ["summer", 0], "20": ["fall", 0], "30": ["spring", 0]}
 
 
 def decode_term_code(course_id: str, codes: dict[str, list] | None = None) -> TermLabel | None:

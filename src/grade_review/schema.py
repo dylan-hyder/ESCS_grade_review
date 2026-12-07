@@ -62,6 +62,7 @@ COLUMNS: list[dict] = [
     _text("Instructors", "Instructors (from Blackboard)", multiline=True),
     # Filled in by the course director when submitting
     _text("CourseDirectorComments", "Course Director Comments", multiline=True),
+    _text("PercentColumn", "Percentage Column (gradebook column name)"),
     # Written by the worker
     _text("RollupPDF", "Roll-up PDF"),
     _text("GradebookCSV", "Gradebook CSV"),

@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import csv
 import io
+from dataclasses import dataclass
 from typing import Iterable
 
-from .blackboard import BlackboardClient, BlackboardError
+from .blackboard import BlackboardClient, BlackboardError, Person
 from .grading import StudentGrade
 
 
@@ -21,10 +22,9 @@ def find_column(columns: list[dict], name: str, kind: str) -> dict:
     for c in columns:
         if (c.get("name") or c.get("displayName") or "").strip().lower() == wanted:
             return c
-    names = ", ".join(repr(c.get("name")) for c in columns[:30])
-    raise BlackboardError(
-        f"Gradebook has no {kind} column named {name!r} (department standard). Columns found: {names}"
-    )
+    names = ", ".join(repr(c.get("name")) for c in columns[:40])
+    hint = " Check 'Percentage Column' on the course's row." if kind == "percentage" else ""
+    raise BlackboardError(f"Gradebook has no {kind} column named {name!r}.{hint} Columns found: {names}")
 
 
 def read_percent(grade: dict | None, column: dict) -> float | None:
@@ -51,9 +51,17 @@ def read_letter(grade: dict | None) -> str:
     return str(display.get("text") or grade.get("text") or "").strip()
 
 
+def active_students(people: Iterable[Person]) -> list[Person]:
+    return [
+        p for p in people
+        if p.role == "Student" and p.available and not p.username.lower().endswith("_previewuser")
+    ]
+
+
 def fetch_course_grades(
     client: BlackboardClient,
     course_pk: str,
+    students: list[Person],
     percent_column: str,
     letter_column: str,
     section_label: str = "",
@@ -63,18 +71,58 @@ def fetch_course_grades(
     letter_col = find_column(columns, letter_column, "letter grade")
     pct_by_user = {g.get("userId"): g for g in client.column_grades(course_pk, pct_col["id"])}
     letter_by_user = {g.get("userId"): g for g in client.column_grades(course_pk, letter_col["id"])}
-
-    rows = []
-    for s in client.course_members(course_pk, ["Student"]):
-        if not s.available or s.username.lower().endswith("_previewuser"):
-            continue
-        rows.append(StudentGrade(
+    return [
+        StudentGrade(
             s.family_name, s.given_name, s.username,
             read_percent(pct_by_user.get(s.user_id), pct_col),
             read_letter(letter_by_user.get(s.user_id)),
             section_label,
-        ))
-    return rows
+        )
+        for s in students
+    ]
+
+
+@dataclass
+class ShellPlan:
+    read: list[str]                   # shells whose gradebooks are used
+    children: dict[str, list[str]]    # merged parent -> the section shells it contains
+    empty: list[str]                  # shells with no students (ignored)
+
+
+def plan_shells(rosters: dict[str, set[str]]) -> ShellPlan:
+    """Decide which gradebooks to read, given each shell's student usernames (in display order).
+
+    Blackboard merged courses: the parent shell's roster contains every child section's
+    roster and grading happens in the parent. Any shell whose students all appear in
+    another (larger, or equal and listed earlier) shell is a child: read the parent only.
+    Shells that only partly overlap are both read and de-duplicated afterwards.
+    """
+    order = list(rosters)
+    with_students = [s for s in order if rosters[s]]
+    parent_of: dict[str, str] = {}
+    for child in with_students:
+        candidates = [
+            p for p in with_students
+            if p != child and (rosters[child] < rosters[p] or (rosters[child] == rosters[p] and order.index(p) < order.index(child)))
+        ]
+        if candidates:
+            parent_of[child] = max(candidates, key=lambda p: len(rosters[p]))
+
+    def root(shell: str) -> str:
+        seen = set()
+        while shell in parent_of and shell not in seen:
+            seen.add(shell)
+            shell = parent_of[shell]
+        return shell
+
+    children: dict[str, list[str]] = {}
+    for child in parent_of:
+        children.setdefault(root(child), []).append(child)
+    return ShellPlan(
+        read=[s for s in with_students if s not in parent_of],
+        children=children,
+        empty=[s for s in order if not rosters[s]],
+    )
 
 
 def merge_sections(per_section: list[list[StudentGrade]]) -> tuple[list[StudentGrade], list[str]]:
@@ -96,15 +144,35 @@ def merge_sections(per_section: list[list[StudentGrade]]) -> tuple[list[StudentG
     return grades, notes
 
 
+@dataclass
+class GradePull:
+    grades: list[StudentGrade]
+    notes: list[str]
+    sources: list[str]     # human-readable: which shells' gradebooks were used
+
+
 def fetch_grades(
     client: BlackboardClient,
     courses: Iterable[tuple[str, str]],
     percent_column: str,
     letter_column: str,
-) -> tuple[list[StudentGrade], list[str]]:
-    """Grades across all sections: courses = [(course_pk, section_label), ...]."""
-    per_section = [fetch_course_grades(client, pk, percent_column, letter_column, label) for pk, label in courses]
-    return merge_sections(per_section)
+) -> GradePull:
+    """Grades for one review row: courses = [(course_pk, shell label), ...] for all its shells."""
+    courses = list(courses)
+    labels = dict(courses)
+    students = {pk: active_students(client.course_members(pk)) for pk, _ in courses}
+    plan = plan_shells({pk: {s.username.lower() for s in students[pk]} for pk, _ in courses})
+
+    per_shell = [
+        fetch_course_grades(client, pk, students[pk], percent_column, letter_column, labels[pk])
+        for pk in plan.read
+    ]
+    grades, notes = merge_sections(per_shell)
+    sources = []
+    for pk in plan.read:
+        kids = plan.children.get(pk, [])
+        sources.append(f"{labels[pk]} (merged parent of {len(kids)} section(s))" if kids else labels[pk])
+    return GradePull(grades, notes, sources)
 
 
 CSV_HEADERS = ["Last Name", "First Name", "Percentage", "Letter Grade"]
