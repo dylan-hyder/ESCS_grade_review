@@ -76,8 +76,9 @@ if(contains(string(body('Get_file_content')), '$content'), json(base64ToString(b
 
 **Action 3:** **Initialize variable**: Name `responses`, Type **Array**, Value `[]`
 
-**Action 4:** **Apply to each**, over `outputs('Requests')`. Leave concurrency **off**, because
-requests must run in order. Inside it:
+**Action 4:** **Apply to each** (the new designer calls it **For each**; rename it to exactly
+`Apply to each`, because the expressions below use that name), over `outputs('Requests')`. Leave
+concurrency **off**, because requests must run in order. Inside it:
 
 - **Send an HTTP request to SharePoint**
   - Site Address: the department site
@@ -85,12 +86,12 @@ requests must run in order. Inside it:
   - Uri: `items('Apply_to_each')?['uri']`
   - Headers: switch to text mode → `items('Apply_to_each')?['headers']`
   - Body: `items('Apply_to_each')?['body']`
-- **Append to array variable**: Name `responses`, Value:
+- **Append to array variable**: Name `responses`, Value (one expression):
   ```
-  {"status": @{outputs('Send_an_HTTP_request_to_SharePoint')?['statusCode']}, "body": @{body('Send_an_HTTP_request_to_SharePoint')}}
+  addProperty(addProperty(json('{}'), 'status', outputs('Send_an_HTTP_request_to_SharePoint')?['statusCode']), 'body', body('Send_an_HTTP_request_to_SharePoint'))
   ```
-  Use the expression editor for the two `@{...}` parts. **Configure run after:** tick both
-  *is successful* and *has failed*, so errors are reported back instead of stopping the flow.
+  **Configure run after:** tick both *is successful* and *has failed*, so errors are reported back
+  instead of stopping the flow.
 
 **Action 5:** SharePoint **Create file**
 - Site Address: the department site; Folder Path: your folder path from step 1 + `/_bridge/inbox`
