@@ -57,6 +57,8 @@ class FakeSharePoint:
         if self.fields is None:
             return {"status": 404, "body": {"odata.error": {"message": {"value": "List does not exist."}}}}
         rest = uri[len(lst):]
+        if rest.startswith("/fields/getbyinternalnameortitle") and merge:
+            return {"status": 204, "body": None}
         if rest.startswith("/fields/CreateFieldAsXml"):
             self.fields.add(re.search(r'Name="([^"]+)"', body["parameters"]["SchemaXml"]).group(1))
             return {"status": 201, "body": {}}
@@ -155,7 +157,7 @@ TERM = Term("F26", "", "Fall 2026")
 def _record(key="CS471", director=True):
     smith = Person("jsmith", "Jane", "Smith", "jane.smith@example.edu", "Instructor")
     course = Course("_1_1", f"202620-G-DFCS-COMPSCI{key[2:]}", "AI", instructors=[smith], students=20)
-    return CourseRecord(TERM, key, [course], ["https://bb/_1_1"], smith if director else None)
+    return CourseRecord(TERM, key, [course], ["https://bb/_1_1"], [smith] if director else [])
 
 
 def test_sync_creates_rows_with_person_field_and_is_idempotent(tmp_path):
@@ -168,7 +170,7 @@ def test_sync_creates_rows_with_person_field_and_is_idempotent(tmp_path):
     plan = push_to_sharepoint(sp, [_record("CS471"), _record("CS210", director=False)], log=lambda m: None)
     assert len(plan.creates) == 2 and bridge.round_trips - before == 3   # read, people, write
     row = next(r for r in fake.items.values() if r["Title"] == "CS471")
-    assert row["CourseDirectorId"] == 11 and row["Status"] == "Not Started"
+    assert row["CourseDirectorId"] == [11] and row["Status"] == "Not Started"
 
     plan = push_to_sharepoint(sp, [_record("CS471"), _record("CS210", director=False)], log=lambda m: None)
     assert not plan.creates and not plan.updates
@@ -179,9 +181,9 @@ def test_sync_keeps_manually_assigned_person(tmp_path):
     sp = SharePoint(_cfg(tmp_path), bridge=DirectBridge(fake))
     sp.setup(COLUMNS)
     push_to_sharepoint(sp, [_record("CS210", director=False)], log=lambda m: None)
-    fake.items[1]["CourseDirectorId"] = 42                    # admin picked someone in SharePoint
+    fake.items[1]["CourseDirectorId"] = [42]                  # admin picked someone in SharePoint
     plan = push_to_sharepoint(sp, [_record("CS210")], log=lambda m: None)
-    assert plan.updates == [] and fake.items[1]["CourseDirectorId"] == 42
+    assert plan.updates == [] and fake.items[1]["CourseDirectorId"] == [42]
 
 
 # ---- worker -----------------------------------------------------------------

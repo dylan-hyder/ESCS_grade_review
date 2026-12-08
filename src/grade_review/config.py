@@ -23,6 +23,7 @@ class BlackboardConfig:
     instructor_roles: list[str] = field(default_factory=lambda: ["Instructor"])
     course_director_role: str = ""
     course_group_pattern: str = ""
+    current_grace_days: int = 45      # courses stay 'current' this long after they end
     subject_aliases: dict[str, str] = field(default_factory=dict)
     course_key_overrides: dict[str, str] = field(default_factory=dict)
     term_codes: dict[str, list] = field(default_factory=dict)
@@ -60,6 +61,8 @@ class Config:
     blackboard: BlackboardConfig
     sharepoint: SharePointConfig
     worker: WorkerConfig = field(default_factory=WorkerConfig)
+    # course key -> last name / full name / email, a list of them, or "*" for all instructors
+    course_directors: dict = field(default_factory=dict)
     data_dir: Path = DATA_DIR
 
 
@@ -85,4 +88,5 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         blackboard=_build(BlackboardConfig, raw["blackboard"], "blackboard"),
         sharepoint=_build(SharePointConfig, raw.get("sharepoint", {}), "sharepoint"),
         worker=_build(WorkerConfig, raw.get("worker", {}), "worker"),
+        course_directors=dict(raw.get("course_directors", {})),
     )

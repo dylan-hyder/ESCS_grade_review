@@ -1,5 +1,5 @@
 from grade_review.blackboard import Course, Person, Term
-from grade_review.sync import CourseRecord, course_key, pick_course_director, plan_sync, resolve_term
+from grade_review.sync import CourseRecord, course_key, match_directors, pick_course_director, plan_sync, resolve_term
 
 TERM = Term("_1_1", "2026FA", "Fall 2026")
 SMITH = Person("jsmith", "Jane", "Smith", "jane.smith@example.edu", "Instructor")
@@ -9,7 +9,7 @@ CD = Person("cdir", "Cara", "Dir", "cara.dir@example.edu", "CourseDirector")
 
 def record(key="ESCS101", sections=(("_10_1", (SMITH,)),), director=SMITH):
     courses = [Course(pk, f"{key}-{i}", "Intro", TERM.id, instructors=list(ins)) for i, (pk, ins) in enumerate(sections)]
-    return CourseRecord(TERM, key, courses, [f"https://bb/{c.pk}" for c in courses], director)
+    return CourseRecord(TERM, key, courses, [f"https://bb/{c.pk}" for c in courses], [director] if director else [])
 
 
 DFCS = r"^\d{6}-[A-Z]+-[A-Z]+-([A-Z]+\d+[A-Z]?)"
@@ -103,3 +103,26 @@ def test_plan_reports_rows_missing_from_blackboard():
     other_term = {"id": "8", "fields": {"SyncKey": "_2_1|ESCS050", "Title": "ESCS050"}}
     plan = plan_sync([record()], [gone, other_term])
     assert [i["id"] for i in plan.missing_in_bb] == ["9"]
+
+
+
+
+def test_match_directors_by_last_name_full_name_email_or_all():
+    team = [SMITH, JONES, CD]
+    assert match_directors("Smith", team) == ([SMITH], [])
+    assert match_directors("bob jones", team) == ([JONES], [])
+    assert match_directors(["cara.dir@example.edu", "Jones"], team) == ([CD, JONES], [])
+    assert match_directors("*", team) == (team, [])
+    found, missing = match_directors("Hyder", team)
+    assert found == [] and "not an instructor" in missing[0]
+
+
+def test_configured_directors_override_and_join_emails():
+    rec = record(sections=(("_10_1", (SMITH, JONES)),), director=None)
+    rec.course_directors, rec.directors_from_config = [SMITH, JONES], True
+    assert rec.course_director_email == "jane.smith@example.edu;bob.jones@example.edu"
+    old = {**rec.owned_fields(), "CourseDirectorEmail": "someone.else@example.edu"}
+    _, changed = plan_sync([rec], [{"id": "7", "fields": old}]).updates[0]
+    assert changed["CourseDirectorEmail"] == "jane.smith@example.edu;bob.jones@example.edu"
+    same = {**rec.owned_fields(), "CourseDirectorEmail": "bob.jones@example.edu;jane.smith@example.edu"}
+    assert plan_sync([rec], [{"id": "7", "fields": same}]).updates == []     # order doesn't matter

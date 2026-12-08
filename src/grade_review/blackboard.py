@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Iterable, Iterator
 
 import requests
@@ -114,17 +114,19 @@ def _parse_dt(value: str | None) -> datetime | None:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
-def _within(duration: dict, now: datetime) -> bool:
+def _within(duration: dict, now: datetime, grace: timedelta = timedelta(0)) -> bool:
     start, end = _parse_dt(duration.get("start")), _parse_dt(duration.get("end"))
-    return (start is None or start <= now) and (end is None or now <= end)
+    return (start is None or start <= now) and (end is None or now <= end + grace)
 
 
-def is_current(course: dict, terms: dict[str, dict], now: datetime) -> bool:
+def is_current(course: dict, terms: dict[str, dict], now: datetime, grace_days: int = 0) -> bool:
     """Mirror Ultra's Current Courses: term dates win, then the course's own dates.
 
     Courses with no dates anywhere (continuous) count as current, as in Ultra;
-    disabled courses never do.
+    disabled courses never do. grace_days keeps a course current for that long after
+    its end date, so grade review (which happens after classes end) still finds it.
     """
+    grace = timedelta(days=grace_days)
     availability = course.get("availability") or {}
     if availability.get("available") == "Disabled":
         return False
@@ -132,10 +134,10 @@ def is_current(course: dict, terms: dict[str, dict], now: datetime) -> bool:
     if term:
         term_duration = (term.get("availability") or {}).get("duration") or {}
         if term_duration.get("type") == "DateRange":
-            return _within(term_duration, now)
+            return _within(term_duration, now, grace)
     duration = availability.get("duration") or {}
     if duration.get("type") == "DateRange":
-        return _within(duration, now)
+        return _within(duration, now, grace)
     return True
 
 
@@ -211,12 +213,22 @@ class BlackboardClient:
                 raw = self._get(f"{API}/v3/courses/{m['courseId']}")
             yield raw
 
-    def current_courses(self, username: str, now: datetime | None = None) -> list[Course]:
-        """Same set as Ultra's "Current Courses" filter on the Courses page."""
+    def current_courses(self, username: str, now: datetime | None = None, grace_days: int = 0) -> list[Course]:
+        """Ultra's "Current Courses" (plus grace_days after courses end)."""
         now = now or datetime.now(timezone.utc)
         terms = {t["id"]: t for t in self.terms_raw()}
-        courses = {raw["id"]: Course.from_api(raw) for raw in self._my_courses_raw(username) if is_current(raw, terms, now)}
+        courses = {raw["id"]: Course.from_api(raw) for raw in self._my_courses_raw(username)
+                   if is_current(raw, terms, now, grace_days)}
         return list(courses.values())
+
+    COURSE_FIELDS = "id,courseId,name,termId,externalId,availability"
+
+    def courses_in_term(self, term_id: str, now: datetime | None = None, grace_days: int = 0) -> list[Course]:
+        """Every course in a term that is current (not just ones you're enrolled in)."""
+        now = now or datetime.now(timezone.utc)
+        terms = {t["id"]: t for t in self.terms_raw()}
+        rows = self._paged(f"{API}/v3/courses", {"termId": term_id, "fields": self.COURSE_FIELDS})
+        return [Course.from_api(raw) for raw in rows if is_current(raw, terms, now, grace_days)]
 
     def courses_for_term(self, term: Term, username: str, discovery: str = "memberships") -> list[Course]:
         """A specific (e.g. past) term, for back-filling; normal runs use current_courses."""
@@ -225,11 +237,15 @@ class BlackboardClient:
         courses = {raw["id"]: Course.from_api(raw) for raw in self._my_courses_raw(username) if raw.get("termId") == term.id}
         return list(courses.values())
 
+    # Only what we use: a fraction of the full user record, which matters for 600-student shells.
+    MEMBER_FIELDS = ("userId,courseRoleId,availability.available,"
+                     "user.userName,user.name.given,user.name.family,user.contact.email")
+
     def course_members(self, course_pk: str, roles: Iterable[str] | None = None) -> list[Person]:
         wanted = {r.lower() for r in roles} if roles else None
         people = [
             Person.from_membership(m)
-            for m in self._paged(f"{API}/v1/courses/{course_pk}/users", {"expand": "user"})
+            for m in self._paged(f"{API}/v1/courses/{course_pk}/users", {"expand": "user", "fields": self.MEMBER_FIELDS})
         ]
         if wanted is None:
             return people

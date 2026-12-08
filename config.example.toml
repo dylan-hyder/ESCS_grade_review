@@ -7,12 +7,16 @@ browser = "chrome"                                # "chrome" or "edge"
 
 # Courses come from Ultra's "Current Courses" (by term/course dates), so no
 # term needs to be chosen. `--term` exists only to back-fill a past term.
-# For --term: "memberships" = your enrolled courses; "term" = all courses in the term (admin access).
-course_discovery = "memberships"
+# "term" = every course shell in the current term(s), including sections you are not enrolled in
+# (your account can see them); "memberships" = only courses you are enrolled in.
+course_discovery = "term"
+# Courses stay "current" this many days after their end date, so grade review
+# (which happens after classes end) still finds them.
+current_grace_days = 45
 
 # Regex filters on the Blackboard Course ID.
 include_pattern = "-DFCS-"          # department courses only
-exclude_pattern = "^ULTRA-"         # Ultra sandbox/conversion shells
+exclude_pattern = '^ULTRA-|-TEST\b'   # Ultra sandbox/conversion shells and test shells
 
 # Merge section shells into one review row per course. The first capture group
 # is the course key: "202620-G-DFCS-COMPSCI471-800" -> "COMPSCI471".
@@ -60,3 +64,12 @@ bridge_timeout_seconds = 900   # how long to wait for the bridge flow per round 
 
 [worker]
 poll_seconds = 300   # how often `grade-review worker` checks for submitted courses
+
+[course_directors]
+# Course key = last name, full name or email of a Blackboard instructor in that course,
+# a list of them, or "*" for every instructor. Listed courses are always applied by
+# sync; courses not listed get Blackboard's guess (only when there's a single instructor),
+# and anyone you pick by hand in SharePoint is kept.
+# CS210 = "Bolton"
+# CS471 = ["Phan", "Todd"]
+# CS499 = "*"

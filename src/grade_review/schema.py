@@ -27,7 +27,7 @@ STATUSES = [
 class Column:
     name: str                 # internal name (what the code and flows use)
     display: str
-    kind: str                 # text | note | number | datetime | person | choice
+    kind: str                 # text | note | number | datetime | person | people | choice
     indexed: bool = False
 
     def schema_xml(self) -> str:
@@ -42,6 +42,8 @@ class Column:
             return f'<Field Type="Number" {attrs} />'
         if self.kind == "datetime":
             return f'<Field Type="DateTime" {attrs} Format="DateTime" />'
+        if self.kind == "people":    # several people allowed
+            return f'<Field Type="UserMulti" {attrs} Mult="TRUE" UserSelectionMode="PeopleOnly" List="UserInfo" ShowField="ImnName" />'
         if self.kind == "person":
             return f'<Field Type="User" {attrs} UserSelectionMode="PeopleOnly" List="UserInfo" ShowField="ImnName" />'
         if self.kind == "choice":
@@ -56,8 +58,8 @@ COLUMNS: list[Column] = [
     Column("Term", "Term", "text", indexed=True),
     Column("CourseName", "Course Name", "text"),
     Column("Status", "Status", "choice", indexed=True),
-    Column("CourseDirector", "Course Director", "person"),
-    Column("CourseDirectorEmail", "Course Director Email (from Blackboard)", "text"),
+    Column("CourseDirector", "Course Director(s)", "people"),
+    Column("CourseDirectorEmail", "Course Director Email(s) (set by sync)", "text"),
     Column("Instructors", "Instructors (from Blackboard)", "note"),
     # Filled in by the course director when submitting
     Column("PercentColumn", "Percentage Column (gradebook column name)", "text"),

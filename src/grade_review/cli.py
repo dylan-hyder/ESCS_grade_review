@@ -68,6 +68,9 @@ def cmd_sync(args) -> None:
         print(f"  {r.term.id:6} {r.key:14} {len(r.courses)} section(s): {sections}")
     for r in no_director:
         print(f"  ! {r.key}: no course director: {r.instructors_text or 'no instructors found'}")
+    for r in records:
+        for note in r.notes:
+            print(f"  ! {r.key}: {note}")
 
     if args.csv:
         print(f"\nWrote {write_csv(records, args.csv)}")
@@ -104,7 +107,7 @@ def cmd_rollup(args) -> None:
         car_bytes=car_path.read_bytes() if car_path else None,
         car_filename=car_path.name if car_path else "",
         instructors=[p.display_name for p in rec.instructors],
-        course_director=rec.course_director.display_name if rec.course_director else "",
+        course_director=", ".join(p.display_name for p in rec.course_directors),
         comments=args.comments or "",
         percent_column=args.percent_column or "",
     )

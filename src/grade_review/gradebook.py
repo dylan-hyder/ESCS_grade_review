@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 import io
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Iterable
 
@@ -160,7 +161,9 @@ def fetch_grades(
     """Grades for one review row: courses = [(course_pk, shell label), ...] for all its shells."""
     courses = list(courses)
     labels = dict(courses)
-    students = {pk: active_students(client.course_members(pk)) for pk, _ in courses}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        rosters = list(pool.map(lambda c: client.course_members(c[0]), courses))
+    students = {pk: active_students(members) for (pk, _), members in zip(courses, rosters)}
     plan = plan_shells({pk: {s.username.lower() for s in students[pk]} for pk, _ in courses})
 
     per_shell = [

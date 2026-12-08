@@ -120,8 +120,12 @@ class SharePoint:
         else:
             raise SharePointError(f"Could not read list '{self.list_title}': {resp.status} {resp.error_text()}")
         missing = [c for c in columns if c.name not in have]
-        if missing:
-            self.run([self.create_field_req(c) for c in missing])
+        requests = [self.create_field_req(c) for c in missing]
+        # Columns that allow several people: (re)apply in case the list predates that setting.
+        requests += [self.req("POST", f"{self.list_api}/fields/getbyinternalnameortitle('{c.name}')",
+                              {"AllowMultipleValues": True}, merge=True)
+                     for c in columns if c.kind == "people"]
+        self.run(requests)
         return created, [c.name for c in missing]
 
     def items(self, select: Iterable[str], filter: str | None = None, expand: Iterable[str] = ()) -> list[dict]:

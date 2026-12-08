@@ -214,7 +214,9 @@ class Worker:
             if not pks:
                 raise ValueError("Row has no Blackboard course (Blackboard Course PK); re-run sync.")
             version = int(it.get("SubmissionVersion") or 0) + 1
-            director = (it.get("CourseDirector") or {}).get("Title") or _director_name(it)
+            people = it.get("CourseDirector") or []
+            people = people if isinstance(people, list) else [people]
+            director = ", ".join(p.get("Title", "") for p in people if p.get("Title")) or _director_name(it)
 
             out = build_review(
                 self.bb, self.cfg,

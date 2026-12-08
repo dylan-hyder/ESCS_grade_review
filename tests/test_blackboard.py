@@ -119,3 +119,25 @@ def test_current_courses_uses_memberships_and_term_dates():
     ])
     client = BlackboardClient("https://bb.example.edu", session)
     assert [c.course_id for c in client.current_courses("me", NOW)] == ["202620-G-DFCS-COMPSCI471-800"]
+
+
+def test_courses_in_term_includes_unenrolled_current_shells():
+    session = FakeSession([
+        FakeResponse(json_data={"results": [SPRING, FALL]}),
+        FakeResponse(json_data={"results": [
+            {"id": "_9_1", "courseId": "202620-G-DFCS-COMPSCI314", "termId": "_s_1",
+             "availability": {"available": "Yes", "duration": {"type": "Term"}}},
+            {"id": "_8_1", "courseId": "202620-G-DFCS-COMPSCI999", "termId": "_s_1",
+             "availability": {"available": "Disabled"}},
+        ]}),
+    ])
+    client = BlackboardClient("https://bb.example.edu", session)
+    assert [c.course_id for c in client.courses_in_term("_s_1", NOW)] == ["202620-G-DFCS-COMPSCI314"]
+
+
+def test_grace_days_keep_ended_courses_current():
+    ended = {"availability": {"duration": {"type": "DateRange", "start": "2026-08-06T00:00:00Z", "end": "2026-12-10T07:00:00Z"}}}
+    after = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    assert is_current(ended, {}, after) is False
+    assert is_current(ended, {}, after, grace_days=45) is True
+    assert is_current(ended, {}, datetime(2027, 2, 1, tzinfo=timezone.utc), grace_days=45) is False

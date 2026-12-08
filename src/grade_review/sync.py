@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import csv
+from concurrent.futures import ThreadPoolExecutor
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable
 
-from .blackboard import BlackboardClient, Course, Person, Term, filter_courses
+from .blackboard import BlackboardClient, BlackboardError, Course, Person, Term, filter_courses
 from .config import Config
 from .gradebook import active_students
 from .schema import SYNC_OWNED_FIELDS
@@ -68,7 +69,9 @@ class CourseRecord:
     key: str
     courses: list[Course]          # one per Blackboard section shell
     course_urls: list[str]
-    course_director: Person | None
+    course_directors: list[Person] = field(default_factory=list)
+    directors_from_config: bool = False   # True: always applied by sync (overrides manual edits)
+    notes: list[str] = field(default_factory=list)
 
     @property
     def sync_key(self) -> str:
@@ -85,8 +88,13 @@ class CourseRecord:
         return out
 
     @property
+    def course_director_emails(self) -> list[str]:
+        return [p.email.lower() for p in self.course_directors if p.email]
+
+    @property
     def course_director_email(self) -> str:
-        return self.course_director.email if self.course_director else ""
+        """All course directors' emails, ';'-separated (what the approval flow sends to)."""
+        return ";".join(self.course_director_emails)
 
     @property
     def instructors_text(self) -> str:
@@ -116,6 +124,36 @@ def pick_course_director(instructors: list[Person], director_role: str = "") -> 
     return candidates[0] if len(candidates) == 1 else None
 
 
+def match_directors(spec, instructors: list[Person]) -> tuple[list[Person], list[str]]:
+    """Resolve a [course_directors] entry against the course's Blackboard instructors.
+
+    spec: "*" (every instructor), or a name/list of names. A name matches an email,
+    full name, or last name, case-insensitively ("Bolton", "Sarah Bolton", "x@y.edu").
+    """
+    if spec == "*":
+        return list(instructors), []
+    names = [spec] if isinstance(spec, str) else list(spec)
+    found, missing = [], []
+    for name in names:
+        n = name.strip().lower()
+        hits = [p for p in instructors if n in (p.email.lower(), p.display_name.lower(), p.family_name.lower(), p.username.lower())]
+        if len(hits) == 1:
+            if hits[0] not in found:
+                found.append(hits[0])
+        else:
+            missing.append(f"{name!r} {'matches several instructors' if hits else 'is not an instructor in Blackboard'}")
+    return found, missing
+
+
+def _safe_members(client: BlackboardClient, course: Course):
+    try:
+        return client.course_members(course.pk)
+    except BlackboardError as e:
+        if "403" in str(e) or "not available" in str(e).lower():
+            return None          # private course you aren't enrolled in: Blackboard won't show it
+        raise
+
+
 def collect(
     client: BlackboardClient,
     cfg: Config,
@@ -126,7 +164,16 @@ def collect(
     """Courses to review: Ultra's Current Courses by default, or one specific term."""
     bb = cfg.blackboard
     if term is None:
-        courses = client.current_courses(bb.username)
+        courses = client.current_courses(bb.username, grace_days=bb.current_grace_days)
+        if bb.course_discovery == "term":
+            # Your current courses tell us which terms are current; then take every
+            # department shell in those terms, including sections you aren't enrolled in.
+            seed = filter_courses(courses, bb.include_pattern, bb.exclude_pattern)
+            by_pk = {c.pk: c for c in courses}
+            for term_id in sorted({c.term_id for c in seed if c.term_id}):
+                for c in client.courses_in_term(term_id, grace_days=bb.current_grace_days):
+                    by_pk.setdefault(c.pk, c)
+            courses = list(by_pk.values())
     else:
         courses = client.courses_for_term(term, bb.username, bb.course_discovery)
     courses = filter_courses(courses, bb.include_pattern, bb.exclude_pattern)
@@ -140,22 +187,37 @@ def collect(
     terms_by_id = {t.id: t for t in client.terms()}
 
     groups: dict[tuple[str, str], tuple[Term, list[Course]]] = {}
-    for i, course in enumerate(courses, 1):
-        progress(f"[{i}/{len(courses)}] {course.course_id}")
-        members = client.course_members(course.pk)
+    progress(f"reading members of {len(courses)} course shells...")
+    with ThreadPoolExecutor(max_workers=8) as pool:      # ~8x faster than one shell at a time
+        all_members = list(pool.map(lambda c: _safe_members(client, c), courses))
+    private = [c.course_id for c, m in zip(courses, all_members) if m is None]
+    if private:
+        progress(f"skipped {len(private)} private shell(s) you aren't enrolled in (Blackboard won't share "
+                 f"their rosters; usually sections covered by a merged parent), e.g. {', '.join(private[:3])}")
+    for course, members in zip(courses, all_members):
+        if members is None:
+            continue
         course.instructors = [p for p in members if p.role.lower() in roles]
         course.students = len(active_students(members))
         course_term = resolve_term(course, terms_by_id, bb.term_codes)
         groups.setdefault((course_term.id, key_of(course)), (course_term, []))[1].append(course)
 
+    configured = {normalize_key(k): v for k, v in cfg.course_directors.items()}
     records = []
     for (term_id, key) in sorted(groups):
         course_term, group = groups[(term_id, key)]
         if not any(c.students for c in group):
             progress(f"skipped {key} ({course_term.name}): no students enrolled")
             continue
-        rec = CourseRecord(course_term, key, group, [client.course_url(c.pk) for c in group], None)
-        rec.course_director = pick_course_director(rec.instructors, bb.course_director_role)
+        rec = CourseRecord(course_term, key, group, [client.course_url(c.pk) for c in group])
+        spec = configured.get(normalize_key(key))
+        if spec is not None:
+            rec.course_directors, missing = match_directors(spec, rec.instructors)
+            rec.directors_from_config = True
+            rec.notes += [f"course_directors: {m}" for m in missing]
+        else:
+            auto = pick_course_director(rec.instructors, bb.course_director_role)
+            rec.course_directors = [auto] if auto else []
         records.append(rec)
     return records
 
@@ -171,12 +233,17 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _norm_emails(text: str | None) -> str:
+    return ";".join(sorted(e.strip().lower() for e in (text or "").split(";") if e.strip()))
+
+
 def plan_sync(records: Iterable[CourseRecord], existing: Iterable[dict]) -> SyncPlan:
     """Pure diff: what to create/update so SharePoint matches Blackboard.
 
-    Never touches workflow fields (Status, approvals, comments, outputs). The
-    course director email is only filled in if the row doesn't have one yet,
-    so manual assignments survive a re-sync.
+    Never touches workflow fields (Status, approvals, comments, outputs).
+    Course directors: ones listed in config.toml are always applied; Blackboard's
+    automatic guess only fills a row that has no course director yet, so people
+    picked by hand in SharePoint survive a re-sync.
     """
     records, existing = list(records), list(existing)
     by_key = {i["fields"].get("SyncKey"): i for i in existing if i["fields"].get("SyncKey")}
@@ -195,7 +262,10 @@ def plan_sync(records: Iterable[CourseRecord], existing: Iterable[dict]) -> Sync
         current = item["fields"]
         changed = {k: v for k, v in owned.items() if (current.get(k) or "") != v}
         has_director = current.get("CourseDirectorEmail") or current.get("CourseDirectorId")
-        if not has_director and rec.course_director_email:
+        if rec.directors_from_config:
+            if rec.course_director_email and _norm_emails(current.get("CourseDirectorEmail")) != _norm_emails(rec.course_director_email):
+                changed["CourseDirectorEmail"] = rec.course_director_email
+        elif not has_director and rec.course_director_email:
             changed["CourseDirectorEmail"] = rec.course_director_email
         if changed:
             changed["LastSynced"] = now
@@ -221,16 +291,21 @@ def push_to_sharepoint(sp, records: list[CourseRecord], dry_run: bool = False,
     if dry_run or not (plan.creates or plan.updates):
         return plan
 
-    # Course Director is a Person column: resolve emails to SharePoint user ids first.
-    emails = [f.get("CourseDirectorEmail") for f in plan.creates] + [u.get("CourseDirectorEmail") for _, u in plan.updates]
-    ids = sp.ensure_users(e for e in emails if e)
-    requests = []
-    for fields in plan.creates:
-        uid = ids.get((fields.get("CourseDirectorEmail") or "").lower())
-        requests.append(sp.create_item_req({**fields, **({"CourseDirectorId": uid} if uid else {})}))
-    for item_id, fields in plan.updates:
-        uid = ids.get((fields.get("CourseDirectorEmail") or "").lower())
-        requests.append(sp.update_item_req(item_id, {**fields, **({"CourseDirectorId": uid} if uid else {})}))
+    # Course Director is a (multi-)Person column: resolve emails to SharePoint user ids first.
+    def emails(fields):
+        return [e for e in (fields.get("CourseDirectorEmail") or "").split(";") if e]
+
+    all_emails = [e for f in plan.creates for e in emails(f)] + [e for _, u in plan.updates for e in emails(u)]
+    ids = sp.ensure_users(all_emails)
+
+    def with_people(fields):
+        if "CourseDirectorEmail" not in fields:
+            return fields
+        uids = [ids[e.lower()] for e in emails(fields) if e.lower() in ids]
+        return {**fields, "CourseDirectorId": uids}
+
+    requests = [sp.create_item_req(with_people(f)) for f in plan.creates]
+    requests += [sp.update_item_req(item_id, with_people(f)) for item_id, f in plan.updates]
     sp.run(requests)
     return plan
 
