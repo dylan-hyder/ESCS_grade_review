@@ -80,3 +80,14 @@ def test_course_label_prefers_sync_key_over_editable_title():
     from grade_review.worker import course_label
     assert course_label({"Title": "Confirm grades ready: (F26) INTRO", "SyncKey": "_1_1|CS110"}) == "CS110"
     assert course_label({"Title": "CS110"}) == "CS110"
+
+
+def test_pdf_names_course_director_but_not_instructors():
+    import io
+    import pdfplumber
+    from grade_review.rollup_pdf import render_pdf
+    r = build_rollup(course_code="CS110", course_name="x", term=S(2027), grades=GRADES, car=None,
+                     instructors=["Jane Smith", "Bob Jones"], course_director="Dylan Hyder")
+    text = pdfplumber.open(io.BytesIO(render_pdf(r))).pages[0].extract_text()
+    assert "Course Director: Dylan Hyder" in text
+    assert "Jane Smith" not in text and "Instructors" not in text

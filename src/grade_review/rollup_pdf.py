@@ -226,10 +226,8 @@ def render_pdf(r: Rollup) -> bytes:
         bottomMargin=0.65 * inch, title=f"Grade review {r.title}", author="grade-review",
     )
 
-    meta = [f"Course Director: {escape(r.course_director or 'not assigned')}"]
-    if r.instructors:
-        meta.append(f"Instructors: {escape(', '.join(r.instructors))}")
-    meta.append(f"Submission version: {r.submission_version}")
+    meta = [f"Course Director: {escape(r.course_director or 'not assigned')}",
+            f"Submission version: {r.submission_version}"]
 
     story: list = [
         _p("GRADE REVIEW ROLL-UP", "kicker"),
