@@ -27,6 +27,9 @@ class Rollup:
     comments: str = ""
     submission_version: int = 1
     car_term: TermLabel | None = None
+    # Letter-grade counts of the previous offering, from the CAR (empty if not available).
+    prior_distribution: dict[str, int] = field(default_factory=dict)
+    prior_term: TermLabel | None = None
     warnings: list[str] = field(default_factory=list)
     generated_at: datetime = field(default_factory=datetime.now)
 
@@ -43,6 +46,11 @@ class Rollup:
         if self.previous is None or self.summary.avg_gpa is None:
             return None
         return self.summary.avg_gpa - self.previous.gpa
+
+    def prior_share(self, letter: str) -> float | None:
+        """Fraction of the previous offering's students who earned `letter` (None without CAR data)."""
+        total = sum(self.prior_distribution.get(k, 0) for k in LETTERS)
+        return self.prior_distribution.get(letter, 0) / total if total else None
 
     @property
     def title(self) -> str:
@@ -83,8 +91,9 @@ def build_rollup(
         # anything Blackboard shows that isn't A..F (IC, IU, W, a stray "93.5" in the letter column...)
         warnings.append(f"Non-standard grades excluded from GPA: {others}")
 
+    prior_distribution: dict[str, int] = {}
     if car is None:
-        warnings.append("No CAR PDF, so the historical GPA trend is unavailable.")
+        warnings.append("No CAR PDF, so the historical GPA trend and previous grade breakout are unavailable.")
     else:
         warnings.extend(f"CAR: {w}" for w in car.warnings)
         if car.course_code and normalize_course_code(car.course_code) != normalize_course_code(course_code):
@@ -101,6 +110,8 @@ def build_rollup(
                     break
         elif car.term and car.term > term:
             warnings.append(f"Attached CAR is from a later term ({car.term.long}).")
+        elif car.term and car.distribution:
+            prior_distribution = {k: v for k, v in car.distribution.items() if k in LETTERS}
 
     return Rollup(
         course_code=course_code,
@@ -115,6 +126,8 @@ def build_rollup(
         comments=comments,
         submission_version=submission_version,
         car_term=car.term if car else None,
+        prior_distribution=prior_distribution,
+        prior_term=car.term if prior_distribution else None,
         warnings=warnings,
     )
 

@@ -52,6 +52,33 @@ def read_letter(grade: dict | None) -> str:
     return str(display.get("text") or grade.get("text") or "").strip()
 
 
+def read_points(letter_grade: dict | None, pct_grade: dict | None) -> tuple[float | None, float | None]:
+    """(points earned, points possible) for one student.
+
+    Blackboard's calculated letter column (e.g. Overall Grade) carries both in displayGrade:
+    {"scaleType": "Tabular", "score": 618.07561, "possible": 736.0, "text": "B"}. Its percentage
+    column carries the same student's points possible next to the percent, which gives earned
+    points when the letter column has none.
+    """
+    for g in (letter_grade, pct_grade):
+        display = (g or {}).get("displayGrade") or {}
+        score, possible = display.get("score"), display.get("possible")
+        if score is None or not possible:
+            continue
+        if display.get("scaleType") == "Percent":
+            return float(score) * float(possible) / 100, float(possible)
+        return float(score), float(possible)
+    return None, None
+
+
+def fmt_points(points: float | None, possible: float | None) -> str:
+    """'618.08 / 736' (blank when Blackboard has no points for the student)."""
+    if points is None or not possible:
+        return ""
+    pos = f"{possible:.0f}" if float(possible).is_integer() else f"{possible:.2f}"
+    return f"{points:.2f} / {pos}"
+
+
 def check_letter_display(grades: Iterable[dict], letter_column: str) -> None:
     """Fail clearly when the letter column is set to display numbers instead of letters."""
     grades = [g for g in grades if g]
@@ -93,16 +120,19 @@ def fetch_course_grades(
     # Merged courses: label each student with the section shell they enrolled through.
     child_pks = {s.child_course_pk for s in students if s.child_course_pk}
     section_ids = client.section_course_ids(course_pk, child_pks) if child_pks else {}
-    return [
-        StudentGrade(
+    grades = []
+    for s in students:
+        pct_grade, letter_grade = pct_by_user.get(s.user_id), letter_by_user.get(s.user_id)
+        points, possible = read_points(letter_grade, pct_grade)
+        grades.append(StudentGrade(
             s.family_name, s.given_name, s.username,
-            read_percent(pct_by_user.get(s.user_id), pct_col),
-            read_letter(letter_by_user.get(s.user_id)),
+            read_percent(pct_grade, pct_col),
+            read_letter(letter_grade),
             section_ids.get(s.child_course_pk) or section_label,
             s.middle_name,
-        )
-        for s in students
-    ]
+            points, possible,
+        ))
+    return grades
 
 
 @dataclass
@@ -200,8 +230,8 @@ def fetch_grades(
     return GradePull(grades, notes, sources)
 
 
-# Same columns as Blackboard's grade approval export.
-CSV_HEADERS = ["CourseID", "Last Name", "First Name", "Middle Name", "Overall Grade", "Percentage"]
+# Blackboard's grade approval export columns, plus Score (points earned / points possible).
+CSV_HEADERS = ["CourseID", "Last Name", "First Name", "Middle Name", "Overall Grade", "Score", "Percentage"]
 
 
 def grades_csv(grades: Iterable[StudentGrade]) -> bytes:
@@ -210,5 +240,6 @@ def grades_csv(grades: Iterable[StudentGrade]) -> bytes:
     w.writerow(CSV_HEADERS)
     for g in sorted(grades, key=lambda g: (g.section, g.last_name.lower(), g.first_name.lower())):
         w.writerow([g.section, g.last_name, g.first_name, g.middle_name, g.letter,
+                    fmt_points(g.points, g.possible),
                     "" if g.percent is None else f"{g.percent:.2f}"])
     return buf.getvalue().encode("utf-8-sig")   # BOM so Excel opens it cleanly

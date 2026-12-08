@@ -73,10 +73,23 @@ def test_merge_sections_counts_students_once():
 
 def test_csv_columns():
     data = grades_csv([StudentGrade("Roe", "Rich", "rr", None, "", "CS110-T1A"),
-                       StudentGrade("Doe", "Jane", "jd", 91.234, "A-", "CS110-T1A", "Q")])
+                       StudentGrade("Doe", "Jane", "jd", 91.234, "A-", "CS110-T1A", "Q", 671.5, 736.0)])
     lines = data.decode("utf-8-sig").splitlines()
-    assert lines == ["CourseID,Last Name,First Name,Middle Name,Overall Grade,Percentage",
-                     "CS110-T1A,Doe,Jane,Q,A-,91.23", "CS110-T1A,Roe,Rich,,,"]
+    assert lines == ["CourseID,Last Name,First Name,Middle Name,Overall Grade,Score,Percentage",
+                     "CS110-T1A,Doe,Jane,Q,A-,671.50 / 736,91.23", "CS110-T1A,Roe,Rich,,,,"]
+
+
+def test_read_points_from_blackboard_grades():
+    from grade_review.gradebook import fmt_points, read_points
+    # Real shapes from a Blackboard Ultra calculated Overall Grade / Final Percent pair.
+    letter = {"displayGrade": {"scaleType": "Tabular", "score": 618.07561, "possible": 736.0, "text": "B"}}
+    pct = {"displayGrade": {"scaleType": "Percent", "score": 83.97766, "possible": 736.0}}
+    assert read_points(letter, pct) == (618.07561, 736.0)
+    earned, possible = read_points({"displayGrade": None}, pct)        # letter column has no points
+    assert possible == 736.0 and abs(earned - 618.0756) < 0.001
+    assert read_points(None, None) == (None, None)
+    assert fmt_points(618.07561, 736.0) == "618.08 / 736"
+    assert fmt_points(10, 12.5) == "10.00 / 12.50" and fmt_points(None, 736) == ""
 
 
 @pytest.mark.parametrize("text,short", [

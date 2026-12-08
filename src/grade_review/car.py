@@ -134,6 +134,14 @@ def _parse_text_fallback(text: str, car: CarData) -> None:
             m = re.search(pat, flat, re.I)
             if m:
                 setattr(car, attr, int(m.group(1)) if attr == "students" else float(m.group(1)))
+    if not car.distribution:
+        # Some CARs' section-4 table doesn't extract as cells; the text still reads
+        # "Grades A A- B+ ... F Number 127 23 ... 7 Earning".
+        m = re.search(r"Grades\s+((?:[A-DF][+-]?\s+)+)Number\s+(?:Earning\s+)?((?:\d+\s+)*\d+)", flat)
+        if m:
+            letters, counts = m.group(1).split(), m.group(2).split()
+            if len(letters) == len(counts) and set(letters) <= set(LETTERS):
+                car.distribution = {k: int(v) for k, v in zip(letters, counts)}
     if not car.history:
         for m in re.finditer(r"^\s*((?:Spring|Summer|Fall)\s+\d{4})\s+(\d\.\d+)\s*$", text, re.I | re.M):
             car.history.append(HistoryPoint(parse_term(m.group(1)), float(m.group(2))))
@@ -150,6 +158,8 @@ def parse_car_content(text: str, tables: list[list[list]]) -> CarData:
         car.warnings.append("CAR term not found in header.")
     if car.avg_gpa is None:
         car.warnings.append("CAR average GPA (section 4) not found.")
+    if not car.distribution:
+        car.warnings.append("CAR grade distribution (section 4, 'Number Earning') not found.")
     if not car.history:
         car.warnings.append("CAR 'Average GPA for last five offerings' table not found.")
     return car

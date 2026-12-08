@@ -73,3 +73,20 @@ def test_non_car_pdf_warns():
     car = parse_car_content("Some unrelated document", [])
     assert any("header" in w for w in car.warnings)
     assert any("five offerings" in w for w in car.warnings)
+
+
+def test_distribution_from_text_when_table_is_one_merged_cell():
+    # The real CS110 S26 CAR: pdfplumber merges section 4 into one cell, so only the text has it.
+    text = TEXT.replace("Average GPA for last five", """Number of
+24
+Sections
+Grades A A- B+ B B- C+ C C- D F
+Number
+127 23 27 79 19 17 61 12 26 7
+Earning
+Average GPA for last five""")
+    car = parse_car_content(text, [])
+    assert car.distribution == {"A": 127, "A-": 23, "B+": 27, "B": 79, "B-": 19,
+                                "C+": 17, "C": 61, "C-": 12, "D": 26, "F": 7}
+    assert not any("distribution" in w for w in car.warnings)
+    assert any("distribution" in w for w in parse_car_content(TEXT, []).warnings)

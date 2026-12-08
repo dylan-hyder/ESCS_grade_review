@@ -81,30 +81,38 @@ def _tiles(items: list[tuple[str, str]], gap: float = 6) -> Table:
 
 
 class DistributionChart(Flowable):
-    """Horizontal bars: share of students per letter grade, with count and percent."""
+    """Horizontal bars: share of students per letter grade, with count, this term's percent
+    and (to its right) the previous offering's percent from the CAR."""
 
     ROW_H = 15
     HEADER_H = 14
 
-    def __init__(self, distribution: dict[str, int], n: int, width: float):
+    def __init__(self, distribution: dict[str, int], n: int, width: float, term_label: str = "",
+                 prior: dict[str, float | None] | None = None, prior_label: str = ""):
         super().__init__()
         self.dist, self.n, self.width = distribution, n, width
+        self.term_label = term_label
+        self.prior = prior or {}
+        self.prior_label = prior_label
 
     def wrap(self, *_):
         return self.width, self.HEADER_H + self.ROW_H * len(LETTERS)
 
     def draw(self):
         c = self.canv
-        label_w, count_w, pct_w = 34, 48, 52
+        label_w, count_w, pct_w, prior_w = 34, 48, 66, 72
         bar_x = label_w
-        bar_w = self.width - label_w - count_w - pct_w - 12
+        bar_w = self.width - label_w - count_w - pct_w - prior_w - 12
+        pct_x = self.width - prior_w          # right edge of this term's percent
+        count_x = pct_x - pct_w
         top = self.HEADER_H + self.ROW_H * len(LETTERS)
 
         c.setFont("Helvetica-Bold", 7.5)
         c.setFillColor(MUTED)
         c.drawString(0, top - 9, "Grade")
-        c.drawRightString(self.width - pct_w, top - 9, "Count")
-        c.drawRightString(self.width, top - 9, "Percent")
+        c.drawRightString(count_x, top - 9, "Count")
+        c.drawRightString(pct_x, top - 9, f"{self.term_label} Percent".strip())
+        c.drawRightString(self.width, top - 9, f"{self.prior_label or 'Prior'} Percent")
 
         for i, letter in enumerate(LETTERS):
             count = self.dist.get(letter, 0)
@@ -120,8 +128,11 @@ class DistributionChart(Flowable):
                 c.roundRect(bar_x, y - 0.5, max(bar_w * share, 8), 8, 4, stroke=0, fill=1)
             c.setFont("Helvetica", 9)
             c.setFillColor(INK)
-            c.drawRightString(self.width - pct_w, y, str(count))
-            c.drawRightString(self.width, y, f"{share * 100:.1f}%")
+            c.drawRightString(count_x, y, str(count))
+            c.drawRightString(pct_x, y, f"{share * 100:.1f}%")
+            prior = self.prior.get(letter)
+            c.setFillColor(MUTED)
+            c.drawRightString(self.width, y, "—" if prior is None else f"{prior * 100:.1f}%")
 
 
 class TrendChart(Flowable):
@@ -261,10 +272,14 @@ def render_pdf(r: Rollup) -> bytes:
             ("D/F rate", fmt_pct(None if s.df_rate is None else s.df_rate * 100)),
         ]),
         _p("LETTER GRADE DISTRIBUTION", "h2"),
-        DistributionChart(s.distribution, s.n, CONTENT_W),
+        DistributionChart(s.distribution, s.n, CONTENT_W, term_label=r.term.short,
+                          prior={k: r.prior_share(k) for k in LETTERS},
+                          prior_label=r.prior_term.short if r.prior_term else ""),
     ]
     other = ", ".join(f"{k}: {v}" for k, v in sorted(s.other_grades.items())) or "none"
-    story.append(_p(f"Other grades (IC / IU etc.): {escape(other)}", "small"))
+    prior_note = (f" {r.prior_term.short} Percent is the previous offering's breakout from the attached CAR."
+                  if r.prior_term else " No previous-offering breakout: attach that offering's CAR to fill it in.")
+    story.append(_p(f"Other grades (IC / IU etc.): {escape(other)}.{prior_note}", "small"))
     story.append(Spacer(1, 4))
     story.append(_rule())
     story += _history_block(r)

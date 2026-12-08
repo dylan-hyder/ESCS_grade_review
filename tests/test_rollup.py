@@ -91,3 +91,13 @@ def test_pdf_names_course_director_but_not_instructors():
     text = pdfplumber.open(io.BytesIO(render_pdf(r))).pages[0].extract_text()
     assert "Course Director: Dylan Hyder" in text
     assert "Jane Smith" not in text and "Instructors" not in text
+
+
+def test_previous_offering_breakout_from_car():
+    r = _rollup()                                   # S27 review with the S26 CAR (A: 1, B: 2)
+    assert r.prior_term.short == "S26"
+    assert r.prior_share("A") == 1 / 3 and r.prior_share("B") == 2 / 3 and r.prior_share("F") == 0
+    assert _rollup(car=None).prior_share("A") is None
+    same = _rollup(term=S(2026))                    # CAR for this same offering is not "previous"
+    assert same.prior_term is None and same.prior_share("A") is None
+    assert render_pdf(r).startswith(b"%PDF")
