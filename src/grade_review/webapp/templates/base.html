@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Grade Review{% endblock %}</title>
+<style>
+:root {
+  --bg: #f5f7fa; --surface: #ffffff; --tile: #e9eef5; --border: #d8dee8;
+  --text: #1d2733; --muted: #5b6878; --accent: #2f5f98; --accent-ink: #ffffff;
+  --ok-bg: #e3f2e6; --ok: #1e6b34; --warn-bg: #fff4d6; --warn: #7a5300;
+  --bad-bg: #fbe4e4; --bad: #a12727; --info-bg: #e4ecf7; --info: #2f5f98;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #12161c; --surface: #1b2129; --tile: #232b36; --border: #333d4a;
+    --text: #e4e9f0; --muted: #9aa6b5; --accent: #6f9fd8; --accent-ink: #0d1420;
+    --ok-bg: #173323; --ok: #7fd197; --warn-bg: #3a2f12; --warn: #f1c96b;
+    --bad-bg: #3d1b1b; --bad: #f19a9a; --info-bg: #1c2b40; --info: #9ec2ef;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+       font: 15px/1.45 "Segoe UI", system-ui, -apple-system, sans-serif; }
+a { color: var(--accent); }
+header.top { background: var(--surface); border-bottom: 1px solid var(--border); }
+header.top .inner { max-width: 1280px; margin: 0 auto; padding: 10px 16px; display: flex;
+                    align-items: center; gap: 16px; flex-wrap: wrap; }
+header.top .brand { font-weight: 600; text-decoration: none; color: var(--text); font-size: 17px; }
+header.top .who { margin-left: auto; color: var(--muted); font-size: 13px; display: flex; gap: 10px; align-items: center; }
+main { max-width: 1280px; margin: 0 auto; padding: 20px 16px 48px; }
+h1 { font-size: 22px; margin: 0 0 4px; }
+h2 { font-size: 16px; margin: 0 0 10px; }
+.muted { color: var(--muted); }
+.small { font-size: 13px; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px; }
+.stack > * + * { margin-top: 16px; }
+.btn { display: inline-block; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink);
+       padding: 7px 14px; border-radius: 6px; font: inherit; cursor: pointer; text-decoration: none; }
+.btn.secondary { background: transparent; color: var(--accent); }
+.btn.danger { background: transparent; color: var(--bad); border-color: var(--bad); }
+.btn.link { background: none; border: none; color: var(--muted); padding: 0; text-decoration: underline; }
+.btn[disabled] { opacity: .6; cursor: progress; }
+input[type=text], input[type=email], textarea, select { width: 100%; font: inherit; color: var(--text);
+       background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 7px 9px; }
+label { display: block; font-weight: 600; margin-bottom: 4px; }
+.field + .field { margin-top: 12px; }
+.hint { font-weight: normal; color: var(--muted); font-size: 13px; }
+.flash { padding: 10px 14px; border-radius: 6px; margin-bottom: 14px; }
+.flash.ok { background: var(--ok-bg); color: var(--ok); }
+.flash.error { background: var(--bad-bg); color: var(--bad); }
+.chip { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
+        white-space: nowrap; background: var(--tile); color: var(--muted); }
+.chip.s-Draft { background: var(--info-bg); color: var(--info); }
+.chip.s-Final-Review { background: var(--warn-bg); color: var(--warn); }
+.chip.s-Approved, .chip.d-Approved { background: var(--ok-bg); color: var(--ok); }
+.chip.s-Returned, .chip.d-Returned { background: var(--bad-bg); color: var(--bad); }
+.chip.d-Pending { background: var(--warn-bg); color: var(--warn); }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { font-size: 12.5px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .02em; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+tr:hover td { background: var(--tile); }
+.table-wrap { overflow-x: auto; }
+</style>
+{% block head %}{% endblock %}
+</head>
+<body>
+<header class="top"><div class="inner">
+  <a class="brand" href="{{ url_for('dashboard') }}">DFCS Grade Review</a>
+  {% if user %}
+  <div class="who">
+    <span>{{ user.email }}{% if user.admin %} · admin{% endif %}{% if user.xo %} · XO{% endif %}{% if user.dept_head %} · Dept Head{% endif %}</span>
+    {% if auth_mode == 'dev' %}
+    <form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="btn link small">Switch user</button></form>
+    {% endif %}
+  </div>
+  {% endif %}
+</div></header>
+<main>
+  {% for cat, msg in get_flashed_messages(with_categories=true) %}
+    <div class="flash {{ cat }}">{{ msg }}</div>
+  {% endfor %}
+  {% block body %}{% endblock %}
+</main>
+</body>
+</html>

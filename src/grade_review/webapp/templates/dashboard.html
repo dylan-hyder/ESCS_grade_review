@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% macro chip(status) %}<span class="chip s-{{ status|replace(' ', '-') }}">{{ status }}</span>{% endmacro %}
+{% macro decision(d) %}{% if d %}<span class="chip d-{{ d }}">{{ d }}</span>{% else %}<span class="muted">—</span>{% endif %}{% endmacro %}
+{% macro num(v, fmt) %}{% if v is not none %}{{ fmt|format(v) }}{% else %}<span class="muted">—</span>{% endif %}{% endmacro %}
+{% block body %}
+<div style="display:flex; align-items:flex-end; gap:16px; flex-wrap:wrap; margin-bottom:16px;">
+  <div>
+    <h1>{% if user.sees_all %}All courses{% else %}My courses{% endif %}</h1>
+    <div class="muted small">{{ total }} course{{ '' if total == 1 else 's' }}</div>
+  </div>
+  {% if user.admin %}
+  <form method="post" action="{{ url_for('refresh') }}" style="margin-left:auto"
+        onsubmit="this.querySelector('button').disabled=true; this.querySelector('button').textContent='Reading Blackboard…';">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="btn secondary">Refresh courses from Blackboard</button>
+  </form>
+  {% endif %}
+</div>
+
+{% if waiting %}
+<div class="card" style="margin-bottom:16px; border-left: 4px solid var(--accent);">
+  <h2>Waiting on you</h2>
+  <ul style="margin:0; padding-left:18px;">
+  {% for c in waiting %}
+    <li><a href="{{ url_for('course', course_id=c.id) }}">{{ c.course_key }}</a> {{ chip(c.status) }}
+      <span class="muted small">
+      {% if c.status == 'Final Review' %}needs your decision
+      {% elif c.status == 'Draft' %}roll-up built; review and confirm
+      {% elif c.status == 'Returned' %}returned; fix and rebuild
+      {% else %}choose your percentage column and build the roll-up{% endif %}</span></li>
+  {% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+<div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
+  <a class="chip" href="{{ url_for('dashboard') }}" style="{% if not status %}outline:2px solid var(--accent);{% endif %}">All {{ total }}</a>
+  {% for s, n in counts.items() if n %}
+  <a class="chip s-{{ s|replace(' ', '-') }}" href="{{ url_for('dashboard', status=s) }}"
+     style="text-decoration:none;{% if status == s %}outline:2px solid var(--accent);{% endif %}">{{ s }} {{ n }}</a>
+  {% endfor %}
+</div>
+
+<div class="card table-wrap" style="padding:0;">
+<table>
+  <thead><tr>
+    <th>Course</th><th>Course director</th><th>Status</th>
+    <th class="num">Students</th><th class="num">Mean %</th><th class="num">GPA</th>
+    <th class="num">Prev GPA</th><th class="num">Change</th><th class="num">D/F %</th>
+    <th>XO</th><th>Dept Head</th>
+  </tr></thead>
+  <tbody>
+  {% for c in courses %}{% set s = c.stats_dict %}
+  <tr>
+    <td><a href="{{ url_for('course', course_id=c.id) }}"><strong>{{ c.course_key }}</strong></a>
+      <div class="muted small">{{ c.course_name }} · {{ c.term }}</div></td>
+    <td class="small">{{ c.director_names or '—' }}</td>
+    <td>{{ chip(c.status) }}{% if c.version %} <span class="muted small">v{{ c.version }}</span>{% endif %}</td>
+    <td class="num">{{ num(s.get('Students'), '%d') }}</td>
+    <td class="num">{{ num(s.get('CourseMean'), '%.1f') }}</td>
+    <td class="num">{{ num(s.get('AvgGPA'), '%.2f') }}</td>
+    <td class="num">{{ num(s.get('PrevGPA'), '%.2f') }}</td>
+    <td class="num">{{ num(s.get('GPAChange'), '%+.2f') }}</td>
+    <td class="num">{{ num(s.get('DFRate'), '%.1f') }}</td>
+    <td>{{ decision(c.xo_decision) }}</td>
+    <td>{{ decision(c.dh_decision) }}</td>
+  </tr>
+  {% else %}
+  <tr><td colspan="11" class="muted" style="padding:24px;">
+    {% if user.admin %}No courses yet. Click <strong>Refresh courses from Blackboard</strong> to load this term's courses.
+    {% else %}No courses are assigned to you as course director.{% endif %}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endblock %}

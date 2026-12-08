@@ -52,6 +52,20 @@ def read_letter(grade: dict | None) -> str:
     return str(display.get("text") or grade.get("text") or "").strip()
 
 
+def check_letter_display(grades: Iterable[dict], letter_column: str) -> None:
+    """Fail clearly when the letter column is set to display numbers instead of letters."""
+    grades = [g for g in grades if g]
+    if not grades or any(read_letter(g) for g in grades):
+        return
+    kinds = {(g.get("displayGrade") or {}).get("scaleType") for g in grades} - {None}
+    if kinds and kinds <= {"Percent", "Score"}:
+        shown = "percentages" if kinds == {"Percent"} else "scores"
+        raise ValueError(
+            f"The '{letter_column}' column is showing {shown}, not letter grades. In Blackboard, edit that "
+            f"column and set its grade display to Letter, then click Submit again."
+        )
+
+
 def active_students(people: Iterable[Person]) -> list[Person]:
     return [
         p for p in people
@@ -72,6 +86,7 @@ def fetch_course_grades(
     letter_col = find_column(columns, letter_column, "letter grade")
     pct_by_user = {g.get("userId"): g for g in client.column_grades(course_pk, pct_col["id"])}
     letter_by_user = {g.get("userId"): g for g in client.column_grades(course_pk, letter_col["id"])}
+    check_letter_display(letter_by_user.values(), letter_column)
     return [
         StudentGrade(
             s.family_name, s.given_name, s.username,

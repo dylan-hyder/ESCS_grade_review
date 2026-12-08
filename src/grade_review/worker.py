@@ -121,10 +121,18 @@ def _director_name(fields: dict) -> str:
     return fields.get("CourseDirectorEmail") or ""
 
 
+def course_label(fields: dict) -> str:
+    key = str(fields.get("SyncKey") or "").rpartition("|")[2].strip()
+    return key or str(fields.get("Title") or fields.get("Id") or "").strip()
+
+
 def pick_car_attachment(attachments: list[dict]) -> tuple[dict | None, list[str]]:
     pdfs = [a for a in attachments if a.get("FileName", "").lower().endswith(".pdf")]
     if not pdfs:
-        return None, []
+        others = ", ".join(repr(a.get("FileName", "")) for a in attachments)
+        return None, ([f"The attached CAR must be a PDF; {others} could not be used. "
+                       f"Save the CAR as PDF, attach it and Submit again to include the GPA trend."]
+                      if attachments else [])
     named = [a for a in pdfs if "car" in a["FileName"].lower()]
     choice = (named or pdfs)[0]
     notes = []
@@ -139,7 +147,7 @@ def _now() -> str:
 
 ITEM_SELECT = [
     "Id", "Title", "Term", "CourseName", "Instructors", "CourseDirectorEmail", "CourseDirectorComments",
-    "PercentColumn", "BbCourseURL", "BbCoursePK", "BbSections", "SubmissionVersion",
+    "PercentColumn", "BbCourseURL", "BbCoursePK", "BbSections", "SubmissionVersion", "SyncKey",
     "AttachmentFiles", "CourseDirector/Title",
 ]
 ITEM_EXPAND = ["AttachmentFiles", "CourseDirector"]
@@ -205,7 +213,9 @@ class Worker:
 
     def process(self, it: dict, car_bytes: bytes | None, attachment: dict | None, notes: list[str]) -> dict:
         """Build one review; returns the SharePoint update request (success or error)."""
-        label = it.get("Title") or str(it["Id"])
+        # The course key comes from SyncKey ("<term>|CS110"), which only sync writes; Title is
+        # editable by people and flows, so it is only a fallback.
+        label = course_label(it)
         try:
             term = parse_term(it.get("Term") or "")
             if term is None:

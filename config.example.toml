@@ -65,6 +65,16 @@ bridge_timeout_seconds = 900   # how long to wait for the bridge flow per round 
 [worker]
 poll_seconds = 300   # how often `grade-review worker` checks for submitted courses
 
+[app]
+# The review web app: `grade-review serve`, then open http://127.0.0.1:8000
+# auth = "dev" picks who you are on a login page (prototype on your own PC only).
+# auth = "header" on a server: a TLS proxy checks the CAC and passes the email in user_header.
+auth = "dev"
+user_header = "X-Client-Email"
+admins = ["you@example.edu"]
+xo = ["xo@example.edu"]
+dept_heads = ["depthead@example.edu"]
+
 [course_directors]
 # Course key = last name, full name or email of a Blackboard instructor in that course,
 # a list of them, or "*" for every instructor. Listed courses are always applied by

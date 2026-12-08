@@ -84,7 +84,7 @@ def build_rollup(
         warnings.append(f"Non-standard grades excluded from GPA: {others}")
 
     if car is None:
-        warnings.append("No CAR attached, so the historical GPA trend is unavailable.")
+        warnings.append("No CAR PDF, so the historical GPA trend is unavailable.")
     else:
         warnings.extend(f"CAR: {w}" for w in car.warnings)
         if car.course_code and normalize_course_code(car.course_code) != normalize_course_code(course_code):

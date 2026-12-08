@@ -57,10 +57,31 @@ class WorkerConfig:
 
 
 @dataclass
+class AppConfig:
+    """The review web app (`grade-review serve`)."""
+    # "dev": pick who you are on a login page; only allowed on 127.0.0.1 (prototype).
+    # "header": a TLS proxy in front of the app verifies the CAC and passes the user's
+    # email in `user_header`; the proxy must strip that header from incoming requests.
+    auth: str = "dev"
+    user_header: str = "X-Client-Email"
+    admins: list[str] = field(default_factory=list)       # refresh courses, act on any course
+    xo: list[str] = field(default_factory=list)
+    dept_heads: list[str] = field(default_factory=list)
+    storage_dir: str = ""     # database + roll-ups + CARs; default: <data_dir>/app
+
+    def __post_init__(self) -> None:
+        if self.auth not in ("dev", "header"):
+            raise ValueError("app.auth must be 'dev' or 'header'")
+        for name in ("admins", "xo", "dept_heads"):
+            setattr(self, name, [e.strip().lower() for e in getattr(self, name) if e.strip()])
+
+
+@dataclass
 class Config:
     blackboard: BlackboardConfig
     sharepoint: SharePointConfig
     worker: WorkerConfig = field(default_factory=WorkerConfig)
+    app: AppConfig = field(default_factory=AppConfig)
     # course key -> last name / full name / email, a list of them, or "*" for all instructors
     course_directors: dict = field(default_factory=dict)
     data_dir: Path = DATA_DIR
@@ -88,5 +109,6 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         blackboard=_build(BlackboardConfig, raw["blackboard"], "blackboard"),
         sharepoint=_build(SharePointConfig, raw.get("sharepoint", {}), "sharepoint"),
         worker=_build(WorkerConfig, raw.get("worker", {}), "worker"),
+        app=_build(AppConfig, raw.get("app", {}), "app"),
         course_directors=dict(raw.get("course_directors", {})),
     )

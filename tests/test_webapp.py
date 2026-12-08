@@ -1,0 +1,183 @@
+"""Review web app: permissions, build -> confirm -> parallel decisions, and safety checks."""
+
+import re
+
+import pytest
+
+from grade_review.blackboard import Course as BbCourse
+from grade_review.blackboard import Person, SessionExpired, Term
+from grade_review.config import AppConfig, BlackboardConfig, Config, SharePointConfig
+from grade_review.sync import CourseRecord
+from grade_review.webapp import create_app
+
+CD = "cd@x.edu"
+OTHER_CD = "other@x.edu"
+XO_EMAIL = "xo@x.edu"
+DH_EMAIL = "dh@x.edu"
+ADMIN = "admin@x.edu"
+
+
+class FakeBB:
+    letters = ["A", "B", "C"]
+    expired = False
+
+    def course_members(self, pk, roles=None):
+        if self.expired:
+            raise SessionExpired("expired")
+        return [Person(f"s{i}", "F", f"L{i}", role="Student", user_id=f"s{i}") for i in range(3)]
+
+    def gradebook_columns(self, pk):
+        return [{"id": "h", "name": "HW 1"}, {"id": "p", "name": "Final Percent"}, {"id": "l", "name": "Overall Grade"}]
+
+    def column_grades(self, pk, col):
+        if col == "p":
+            return [{"userId": f"s{i}", "displayGrade": {"scaleType": "Percent", "score": 95.0 - 10 * i}} for i in range(3)]
+        return [{"userId": f"s{i}", "displayGrade": {"scaleType": "Tabular", "text": self.letters[i]}} for i in range(3)]
+
+
+def collector(client, cfg):
+    term = Term("F26", "", "Fall 2026")
+
+    def rec(key, email):
+        p = Person(email.split("@")[0], "Pat", key, email, "Instructor")
+        c = BbCourse(f"_{key}_1", f"202620-G-DFCS-COMPSCI{key[2:]}", f"Course {key}", instructors=[p], students=3)
+        return CourseRecord(term, key, [c], [f"https://bb/{key}"], [p])
+
+    return [rec("CS110", CD), rec("CS210", OTHER_CD)]
+
+
+@pytest.fixture
+def env(tmp_path):
+    cfg = Config(BlackboardConfig(base_url="https://bb", username="me"), SharePointConfig(),
+                 app=AppConfig(admins=[ADMIN], xo=[XO_EMAIL], dept_heads=[DH_EMAIL]))
+    bb = FakeBB()
+    app = create_app(cfg, bb_factory=lambda: bb, collector=collector, storage_dir=tmp_path)
+    app.config["TESTING"] = True
+    return app, bb, tmp_path
+
+
+def login(app, email):
+    client = app.test_client()
+    page = client.get("/login").get_data(as_text=True)
+    token = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
+    client.post("/login", data={"email": email, "csrf": token})
+    client.csrf = token
+    return client
+
+
+def post(client, url, **data):
+    return client.post(url, data={"csrf": client.csrf, **data})
+
+
+def course_id(app, key):
+    store = app.extensions["grade_review"]["store"]
+    return next(c.id for c in store.courses() if c.course_key == key)
+
+
+def refreshed(app):
+    admin = login(app, ADMIN)
+    r = post(admin, "/admin/refresh")
+    assert r.status_code == 302
+    return admin
+
+
+def test_requires_login_and_csrf(env):
+    app, _, _ = env
+    assert app.test_client().get("/").status_code == 302           # to /login
+    admin = refreshed(app)
+    assert admin.post("/admin/refresh", data={}).status_code == 400  # no CSRF token
+
+
+def test_course_director_sees_only_their_courses(env):
+    app, _, _ = env
+    refreshed(app)
+    cd = login(app, CD)
+    page = cd.get("/").get_data(as_text=True)
+    assert "CS110" in page and "CS210" not in page
+    assert cd.get(f"/course/{course_id(app, 'CS210')}").status_code == 404
+    assert post(cd, "/admin/refresh").status_code == 403
+
+
+def test_full_review_flow(env):
+    app, _, storage = env
+    refreshed(app)
+    cid = course_id(app, "CS110")
+    cd = login(app, CD)
+
+    assert cd.get(f"/course/{cid}/columns").get_json()["columns"][0] == "Final Percent"   # likely ones first
+    post(cd, f"/course/{cid}/build", percent_column="Final Percent", comments="ok")
+    c = app.extensions["grade_review"]["store"].course(cid)
+    assert c.status == "Draft" and c.version == 1 and c.stats_dict["Students"] == 3
+    assert (storage / c.pdf_file).read_bytes().startswith(b"%PDF")
+    csv = cd.get(f"/course/{cid}/file/csv")
+    assert csv.headers["Cache-Control"] == "no-store" and b"Last Name" in csv.data
+
+    post(cd, f"/course/{cid}/confirm")
+    xo, dh = login(app, XO_EMAIL), login(app, DH_EMAIL)
+    assert "needs your decision" in xo.get("/").get_data(as_text=True)
+    post(xo, f"/course/{cid}/decide", role="xo", decision="approve")
+    store = app.extensions["grade_review"]["store"]
+    assert store.course(cid).status == "Final Review"           # still waiting on the Dept Head
+    post(dh, f"/course/{cid}/decide", role="xo", decision="approve")   # not the DH's role: ignored
+    assert store.course(cid).xo_by == XO_EMAIL
+    post(dh, f"/course/{cid}/decide", role="dh", decision="approve")
+    assert store.course(cid).status == "Approved"
+    assert post(cd, f"/course/{cid}/build", percent_column="Final Percent").status_code == 302
+    assert store.course(cid).version == 1                        # approved courses are locked
+
+
+def test_return_needs_comment_and_reopens_for_rebuild(env):
+    app, _, _ = env
+    refreshed(app)
+    cid = course_id(app, "CS110")
+    cd = login(app, CD)
+    post(cd, f"/course/{cid}/build", percent_column="Final Percent")
+    post(cd, f"/course/{cid}/confirm")
+    xo = login(app, XO_EMAIL)
+    store = app.extensions["grade_review"]["store"]
+    post(xo, f"/course/{cid}/decide", role="xo", decision="return")
+    assert store.course(cid).status == "Final Review"             # refused: no comment
+    post(xo, f"/course/{cid}/decide", role="xo", decision="return", comment="Count is off")
+    assert store.course(cid).status == "Returned"
+    post(cd, f"/course/{cid}/build", percent_column="Final Percent")
+    c = store.course(cid)
+    assert c.status == "Draft" and c.version == 2
+    post(cd, f"/course/{cid}/confirm")
+    assert store.course(cid).xo_decision == "Pending"             # decisions reset for the new version
+
+
+def test_clear_errors(env):
+    app, bb, _ = env
+    refreshed(app)
+    cid = course_id(app, "CS110")
+    cd = login(app, CD)
+    store = app.extensions["grade_review"]["store"]
+
+    page = cd.post(f"/course/{cid}/build", follow_redirects=True, data={
+        "csrf": cd.csrf, "percent_column": "Nope"}).get_data(as_text=True)
+    assert "Final Percent" in page and store.course(cid).version == 0       # lists the real columns
+
+    from io import BytesIO
+    page = cd.post(f"/course/{cid}/build", follow_redirects=True, content_type="multipart/form-data", data={
+        "csrf": cd.csrf, "percent_column": "Final Percent", "car": (BytesIO(b"PK.."), "CAR.docx")}).get_data(as_text=True)
+    assert "must be a PDF" in page
+
+    bb.expired = True
+    page = cd.post(f"/course/{cid}/build", follow_redirects=True, data={
+        "csrf": cd.csrf, "percent_column": "Final Percent"}).get_data(as_text=True)
+    assert "grade-review login" in page
+
+
+def test_files_need_permission(env):
+    app, _, _ = env
+    refreshed(app)
+    cid = course_id(app, "CS110")
+    cd = login(app, CD)
+    post(cd, f"/course/{cid}/build", percent_column="Final Percent")
+    assert login(app, OTHER_CD).get(f"/course/{cid}/file/pdf").status_code == 404
+    assert login(app, DH_EMAIL).get(f"/course/{cid}/file/pdf").status_code == 200
+
+
+def test_dev_login_refuses_non_local_host():
+    from grade_review.cli import main
+    assert main(["--config", "config.example.toml", "serve", "--host", "0.0.0.0"]) == 1

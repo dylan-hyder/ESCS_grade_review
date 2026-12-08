@@ -136,6 +136,27 @@ def cmd_worker(args) -> None:
         worker.run_forever()
 
 
+def cmd_serve(args) -> None:
+    import ipaddress
+
+    from waitress import serve
+
+    from .webapp import create_app
+
+    cfg = load_config(args.config)
+    host = args.host
+    try:
+        loopback = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        loopback = host == "localhost"
+    if cfg.app.auth == "dev" and not loopback:
+        raise ValueError("app.auth = \"dev\" lets anyone pick who they are, so it only runs on 127.0.0.1. "
+                         "Use auth = \"header\" behind a CAC-checking proxy to serve other computers.")
+    app = create_app(cfg)
+    print(f"Grade review app: http://{host}:{args.port}  (Ctrl+C to stop)")
+    serve(app, host=host, port=args.port, threads=8)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="grade-review", description="Departmental grade review automation")
     p.add_argument("--config", help="path to config.toml (default: ./config.toml)")
@@ -165,6 +186,11 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("--once", action="store_true", help="process what's waiting, then exit")
     w.add_argument("--item", help="process one list item id now, whatever its status")
     w.set_defaults(func=cmd_worker)
+
+    v = sub.add_parser("serve", help="run the review web app")
+    v.add_argument("--host", default="127.0.0.1", help="address to listen on (default: this computer only)")
+    v.add_argument("--port", type=int, default=8000)
+    v.set_defaults(func=cmd_serve)
     return p
 
 

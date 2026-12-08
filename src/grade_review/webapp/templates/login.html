@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Sign in · Grade Review{% endblock %}
+{% block body %}
+<div class="card" style="max-width: 460px; margin: 40px auto;">
+  <h1>Sign in</h1>
+  <p class="muted small">Prototype mode: choose who you are. On the department server this page
+    is replaced by CAC sign-in.</p>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="field">
+      <label for="email">Email</label>
+      <input type="email" id="email" name="email" list="people" required autofocus>
+      <datalist id="people">{% for p in people %}<option value="{{ p }}">{% endfor %}</datalist>
+    </div>
+    <div class="field"><button class="btn">Continue</button></div>
+  </form>
+</div>
+{% endblock %}

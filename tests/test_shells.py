@@ -86,3 +86,20 @@ def test_build_review_uses_row_percent_column_and_overall_grade_letter():
     with pytest.raises(Exception, match="no percentage column named 'Final %'.*Columns found: 'Final Grade'"):
         build_review(OverallGradeBB(), _cfg(), term=parse_term("Fall 2026"), course_code="CS210",
                      course_name="x", percent_column="Final %", **shells)
+
+
+def test_letter_column_showing_percent_is_a_clear_error():
+    import pytest
+    from grade_review.gradebook import check_letter_display
+    pct = [{"displayGrade": {"scaleType": "Percent", "score": 91.0}}] * 3
+    with pytest.raises(ValueError, match="showing percentages"):
+        check_letter_display(pct, "Overall Grade")
+    check_letter_display([{"displayGrade": {"scaleType": "Tabular", "text": "A"}}], "Overall Grade")
+    check_letter_display([], "Overall Grade")
+
+
+def test_non_pdf_car_is_reported():
+    from grade_review.worker import pick_car_attachment
+    choice, notes = pick_car_attachment([{"FileName": "CS110 CAR.docx"}])
+    assert choice is None and "must be a PDF" in notes[0]
+    assert pick_car_attachment([]) == (None, [])

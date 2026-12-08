@@ -1,0 +1,178 @@
+{% extends "base.html" %}
+{% block title %}{{ c.course_key }} · Grade Review{% endblock %}
+{% macro chip(status) %}<span class="chip s-{{ status|replace(' ', '-') }}">{{ status }}</span>{% endmacro %}
+{% macro decision(d) %}{% if d %}<span class="chip d-{{ d }}">{{ d }}</span>{% else %}<span class="muted">—</span>{% endif %}{% endmacro %}
+{% block head %}
+<style>
+.layout { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 16px; align-items: start; }
+@media (max-width: 980px) { .layout { grid-template-columns: 1fr; } }
+.tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.tile { background: var(--tile); border-radius: 6px; padding: 8px 10px; }
+.tile .v { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tile .k { font-size: 12px; color: var(--muted); }
+iframe.pdf { width: 100%; height: 78vh; min-height: 520px; border: 1px solid var(--border); border-radius: 6px; background: #fff; }
+.notes li { margin-bottom: 4px; }
+.decision-row { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.empty-pdf { display: grid; place-items: center; min-height: 320px; color: var(--muted); text-align: center;
+             border: 1px dashed var(--border); border-radius: 6px; padding: 24px; }
+.dist { display: grid; grid-template-columns: repeat(10, 1fr); gap: 4px; text-align: center; font-size: 12px; }
+.dist .bar { background: var(--tile); border-radius: 3px; height: 54px; display: flex; align-items: flex-end; overflow: hidden; }
+.dist .bar span { display: block; width: 100%; background: var(--accent); border-radius: 3px 3px 0 0; }
+</style>
+{% endblock %}
+{% block body %}
+{% set s = c.stats_dict %}
+<div style="margin-bottom:14px;">
+  <a href="{{ url_for('dashboard') }}" class="small">← All courses</a>
+  <h1 style="margin-top:6px;">{{ c.course_key }} <span class="muted" style="font-weight:normal;">{{ c.course_name }}</span></h1>
+  <div class="muted small">{{ c.term }} · Course director: {{ c.director_names or 'not assigned' }}
+    · {{ chip(c.status) }}{% if c.version %} v{{ c.version }}{% endif %}
+    · <a href="{{ c.bb_url }}" target="_blank" rel="noopener">Open in Blackboard</a></div>
+</div>
+
+<div class="layout">
+  <div class="stack">
+    <div class="card">
+      {% if c.pdf_file %}
+      <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+        <a class="btn secondary" href="{{ url_for('course_file', course_id=c.id, kind='pdf', v=c.version) }}" target="_blank">Open PDF</a>
+        <a class="btn secondary" href="{{ url_for('course_file', course_id=c.id, kind='csv', v=c.version) }}">Download gradebook CSV</a>
+        {% if c.car_file %}<a class="btn secondary" href="{{ url_for('course_file', course_id=c.id, kind='car') }}" target="_blank">CAR: {{ c.car_name }}</a>{% endif %}
+      </div>
+      <iframe class="pdf" title="Roll-up PDF" src="{{ url_for('course_file', course_id=c.id, kind='pdf', v=c.version) }}"></iframe>
+      {% else %}
+      <div class="empty-pdf">No roll-up yet.<br>{% if can_build %}Choose the percentage column, attach the CAR and click <strong>Build roll-up</strong>.{% else %}The course director hasn't built it yet.{% endif %}</div>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="stack">
+    {% if can_build %}
+    <div class="card">
+      <h2>{% if c.version %}Rebuild roll-up{% else %}Build roll-up{% endif %}</h2>
+      <form method="post" action="{{ url_for('build', course_id=c.id) }}" enctype="multipart/form-data" id="build-form">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <div class="field">
+          <label for="percent_column">Percentage column <span class="hint">· final % for each student</span></label>
+          <input type="text" id="percent_column" name="percent_column" list="gb-columns" required
+                 value="{{ c.percent_column }}" placeholder="Loading gradebook columns…" autocomplete="off">
+          <datalist id="gb-columns"></datalist>
+          <div class="hint" id="columns-status"></div>
+        </div>
+        <div class="field">
+          <label for="car">CAR (PDF) <span class="hint">· for the GPA trend</span></label>
+          <input type="file" id="car" name="car" accept=".pdf,application/pdf">
+          {% if c.car_name %}<div class="hint">Current: {{ c.car_name }}. Kept unless you choose a new file.</div>{% endif %}
+        </div>
+        <div class="field">
+          <label for="comments">Comments <span class="hint">· shown on the roll-up</span></label>
+          <textarea id="comments" name="comments" rows="3">{{ c.comments }}</textarea>
+        </div>
+        <div class="field"><button class="btn" id="build-btn">{% if c.version %}Rebuild{% else %}Build roll-up{% endif %}</button>
+          <span class="hint">Takes a few seconds.</span></div>
+      </form>
+    </div>
+    {% endif %}
+
+    {% if can_confirm %}
+    <div class="card" style="border-left: 4px solid var(--accent);">
+      <h2>Confirm</h2>
+      <p class="small" style="margin-top:0;">Check the PDF and the CSV. Confirming sends v{{ c.version }} to the XO and Dept Head.</p>
+      <form method="post" action="{{ url_for('confirm', course_id=c.id) }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="btn">Grades are correct: confirm</button>
+      </form>
+    </div>
+    {% endif %}
+
+    {% for role in decision_roles %}
+    <div class="card" style="border-left: 4px solid var(--accent);">
+      <h2>Your decision ({{ role_titles[role] }})</h2>
+      <form method="post" action="{{ url_for('decide', course_id=c.id) }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="role" value="{{ role }}">
+        <div class="field"><label for="comment-{{ role }}">Comments <span class="hint">· required to return</span></label>
+          <textarea id="comment-{{ role }}" name="comment" rows="2"></textarea></div>
+        <div class="field" style="display:flex; gap:8px;">
+          <button class="btn" name="decision" value="approve">Approve</button>
+          <button class="btn danger" name="decision" value="return">Return to course director</button>
+        </div>
+      </form>
+    </div>
+    {% endfor %}
+
+    {% if s %}
+    <div class="card">
+      <h2>Summary</h2>
+      <div class="tiles">
+        <div class="tile"><div class="v">{{ s.get('Students') }}</div><div class="k">Students</div></div>
+        <div class="tile"><div class="v">{{ '%.1f'|format(s.CourseMean) if s.get('CourseMean') is not none else '—' }}</div><div class="k">Mean %</div></div>
+        <div class="tile"><div class="v">{{ '%.2f'|format(s.AvgGPA) if s.get('AvgGPA') is not none else '—' }}</div><div class="k">Avg GPA</div></div>
+        <div class="tile"><div class="v">{{ '%.2f'|format(s.PrevGPA) if s.get('PrevGPA') is not none else '—' }}</div><div class="k">Previous GPA</div></div>
+        <div class="tile"><div class="v">{{ '%+.2f'|format(s.GPAChange) if s.get('GPAChange') is not none else '—' }}</div><div class="k">Change</div></div>
+        <div class="tile"><div class="v">{{ '%.1f'|format(s.DFRate) if s.get('DFRate') is not none else '—' }}</div><div class="k">D/F %</div></div>
+      </div>
+      {% set dist = s.get('Distribution') or {} %}
+      {% set top = (dist.values()|list + [1])|max %}
+      <div class="dist" style="margin-top:12px;" aria-label="Letter grade distribution">
+        {% for letter, n in dist.items() %}
+        <div title="{{ letter }}: {{ n }}"><div class="bar"><span style="height: {{ (100 * n / top)|round|int }}%"></span></div>{{ letter }}<br><span class="muted">{{ n }}</span></div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+
+    {% if c.warning_list %}
+    <div class="card">
+      <h2>Review notes</h2>
+      <ul class="notes small" style="margin:0; padding-left:18px;">{% for w in c.warning_list %}<li>{{ w }}</li>{% endfor %}</ul>
+    </div>
+    {% endif %}
+
+    <div class="card">
+      <h2>Approvals</h2>
+      <div class="decision-row small"><span>Course director</span>
+        {% if c.confirmed_by %}<span class="chip d-Approved">Confirmed</span>{% else %}<span class="muted">—</span>{% endif %}</div>
+      {% if c.confirmed_by %}<div class="muted small">{{ c.confirmed_by }} · {{ c.confirmed_at|when }}</div>{% endif %}
+      <div class="decision-row small" style="margin-top:10px;"><span>XO</span>{{ decision(c.xo_decision) }}</div>
+      {% if c.xo_by %}<div class="muted small">{{ c.xo_by }} · {{ c.xo_at|when }}{% if c.xo_comment %}: “{{ c.xo_comment }}”{% endif %}</div>{% endif %}
+      <div class="decision-row small" style="margin-top:10px;"><span>Dept Head</span>{{ decision(c.dh_decision) }}</div>
+      {% if c.dh_by %}<div class="muted small">{{ c.dh_by }} · {{ c.dh_at|when }}{% if c.dh_comment %}: “{{ c.dh_comment }}”{% endif %}</div>{% endif %}
+    </div>
+
+    <div class="card">
+      <h2>History</h2>
+      <ul class="small" style="margin:0; padding-left:18px;">
+      {% for e in events %}
+        <li><strong>{{ e.action }}</strong>{% if e.detail %}: {{ e.detail }}{% endif %}<br>
+          <span class="muted">{{ e.who }} · {{ e.at|when }}</span></li>
+      {% else %}<li class="muted">Nothing yet.</li>{% endfor %}
+      </ul>
+    </div>
+  </div>
+</div>
+
+{% if can_build %}
+<script>
+(function () {
+  var input = document.getElementById('percent_column');
+  var list = document.getElementById('gb-columns');
+  var status = document.getElementById('columns-status');
+  fetch('{{ url_for("columns", course_id=c.id) }}', {credentials: 'same-origin'})
+    .then(function (r) { return r.json(); })
+    .then(function (data) {
+      (data.columns || []).forEach(function (n) {
+        var o = document.createElement('option'); o.value = n; list.appendChild(o);
+      });
+      input.placeholder = 'e.g. Final Percent';
+      status.textContent = data.error ? data.error
+        : (data.columns.length ? 'Pick from your gradebook\'s ' + data.columns.length + ' columns, or type the name.' : '');
+    })
+    .catch(function () { input.placeholder = 'e.g. Final Percent'; });
+  document.getElementById('build-form').addEventListener('submit', function () {
+    var b = document.getElementById('build-btn'); b.disabled = true; b.textContent = 'Building…';
+  });
+})();
+</script>
+{% endif %}
+{% endblock %}
