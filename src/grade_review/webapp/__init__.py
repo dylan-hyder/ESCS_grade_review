@@ -7,6 +7,8 @@ PDF + gradebook CSV in seconds; the XO and Dept Head approve in parallel. Run wi
 
 from __future__ import annotations
 
+import ipaddress
+import logging
 import secrets
 import threading
 import time
@@ -14,10 +16,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+import requests
 from flask import (Flask, abort, flash, g, redirect, render_template, request, send_file, session,
                    url_for)
+from werkzeug.exceptions import HTTPException
 
-from ..bb_auth import get_client
+from ..bb_auth import browser_login, saved_client
 from ..blackboard import BlackboardError, SessionExpired
 from ..config import Config
 from ..sync import collect
@@ -25,17 +29,31 @@ from . import service
 from .service import DH, XO, ReviewError, User
 from .store import STATUSES, Store
 
-BB_EXPIRED = ("Blackboard login has expired. The administrator needs to run "
-              "`grade-review login` on the app's computer, then try again.")
+log = logging.getLogger(__name__)
+
+BB_EXPIRED = ("The app's Blackboard sign-in has expired. An administrator needs to sign in to "
+              "Blackboard again (banner at the top of the page), then try again.")
+BB_UNREACHABLE = "Couldn't reach Blackboard. Check the network connection and try again in a minute."
+UNEXPECTED = "Something went wrong talking to Blackboard. Nothing was saved; try again."
+
+# Connection states shown in the banner.
+UNKNOWN, CONNECTED, EXPIRED, SIGNING_IN = "unknown", "connected", "expired", "signing-in"
 
 
 class Blackboard:
-    """One shared Blackboard session (the administrator's), re-used across requests."""
+    """One shared Blackboard session (the administrator's), re-used across requests.
+
+    Also tracks whether it last worked, so pages can say so, and runs the admin's
+    browser sign-in in the background.
+    """
 
     def __init__(self, factory: Callable[[], object]):
         self._factory = factory
         self._client = None
         self._lock = threading.Lock()
+        self.state = UNKNOWN
+        self.message = ""
+        self._login_thread: threading.Thread | None = None
 
     def get(self):
         with self._lock:
@@ -43,9 +61,41 @@ class Blackboard:
                 self._client = self._factory()
             return self._client
 
-    def reset(self) -> None:
+    def ok(self) -> None:
+        if self.state != SIGNING_IN:
+            self.state, self.message = CONNECTED, ""
+
+    def expired(self) -> None:
         with self._lock:
             self._client = None
+        if self.state != SIGNING_IN:
+            self.state = EXPIRED
+
+    def signing_in(self) -> bool:
+        return self._login_thread is not None and self._login_thread.is_alive()
+
+    def start_login(self, login: Callable[[], object]) -> bool:
+        """Run `login` (opens a browser) in the background. False if one is already running."""
+        with self._lock:
+            if self.signing_in():
+                return False
+            self.state, self.message = SIGNING_IN, ""
+
+            def run():
+                try:
+                    client = login()
+                except Exception as e:  # noqa: BLE001 - surface any failure in the banner
+                    log.warning("Blackboard sign-in failed: %s", e)
+                    with self._lock:
+                        self.state, self.message = EXPIRED, str(e) or e.__class__.__name__
+                    return
+                with self._lock:
+                    self._client = client
+                    self.state, self.message = CONNECTED, ""
+
+            self._login_thread = threading.Thread(target=run, name="bb-login", daemon=True)
+            self._login_thread.start()
+            return True
 
 
 def create_app(cfg: Config, *, bb_factory: Callable[[], object] | None = None,
@@ -53,7 +103,7 @@ def create_app(cfg: Config, *, bb_factory: Callable[[], object] | None = None,
     storage = Path(storage_dir or cfg.app.storage_dir or cfg.data_dir / "app")
     storage.mkdir(parents=True, exist_ok=True)
     store = Store(storage / "review.db")
-    bb = Blackboard(bb_factory or (lambda: get_client(cfg, interactive=False)))
+    bb = Blackboard(bb_factory or (lambda: saved_client(cfg)))
     columns_cache: dict[int, tuple[float, list[str]]] = {}
 
     app = Flask(__name__)
@@ -118,7 +168,8 @@ def create_app(cfg: Config, *, bb_factory: Callable[[], object] | None = None,
         if "csrf" not in session:
             session["csrf"] = secrets.token_urlsafe(32)
         return {"csrf": session["csrf"], "user": g.get("user"), "auth_mode": cfg.app.auth,
-                "XO": XO, "DH": DH, "role_titles": service.ROLE_TITLES}
+                "XO": XO, "DH": DH, "role_titles": service.ROLE_TITLES,
+                "bb_state": bb.state, "bb_message": bb.message, "can_sign_in": can_sign_in()}
 
     @app.route("/login", methods=["GET", "POST"])
     def login():
@@ -151,13 +202,34 @@ def create_app(cfg: Config, *, bb_factory: Callable[[], object] | None = None,
         return c
 
     def blackboard_call(fn):
+        """Run fn(client); turn every Blackboard/network failure into a ReviewError for the user."""
         try:
-            return fn(bb.get())
+            result = fn(bb.get())
+        except ReviewError:
+            raise
         except SessionExpired:
-            bb.reset()
+            bb.expired()
             raise ReviewError(BB_EXPIRED)
         except BlackboardError as e:
             raise ReviewError(f"Blackboard error: {e}")
+        except requests.RequestException as e:
+            log.warning("Blackboard unreachable: %s", e)
+            raise ReviewError(BB_UNREACHABLE)
+        except Exception:
+            log.exception("Unexpected error during a Blackboard call")
+            raise ReviewError(UNEXPECTED)
+        bb.ok()
+        return result
+
+    def can_sign_in() -> bool:
+        """The sign-in browser opens on the app's own computer, so only offer it to an admin sitting there."""
+        user = g.get("user")
+        if not user or not user.admin:
+            return False
+        try:
+            return ipaddress.ip_address(request.remote_addr or "").is_loopback
+        except ValueError:
+            return False
 
     # ---- pages -----------------------------------------------------------------------
     @app.route("/")
@@ -251,9 +323,49 @@ def create_app(cfg: Config, *, bb_factory: Callable[[], object] | None = None,
             flash(str(e), "error")
         return redirect(url_for("dashboard"))
 
+    @app.route("/admin/blackboard/sign-in", methods=["POST"])
+    def bb_sign_in():
+        if not can_sign_in():
+            abort(403)
+        if bb.start_login(lambda: browser_login(cfg)):
+            flash("A Blackboard window has opened on this computer. Sign in there; "
+                  "this page updates by itself when you're done.", "ok")
+        return redirect(request.referrer or url_for("dashboard"))
+
+    @app.route("/admin/blackboard/check", methods=["POST"])
+    def bb_check():
+        if not g.user.admin:
+            abort(403)
+        try:
+            blackboard_call(lambda client: client.whoami(cfg.blackboard.username))
+            flash("Blackboard is connected.", "ok")
+        except ReviewError as e:
+            flash(str(e), "error")
+        return redirect(request.referrer or url_for("dashboard"))
+
+    @app.route("/admin/blackboard/status")
+    def bb_status():
+        return {"state": bb.state, "message": bb.message}
+
     @app.errorhandler(413)
     def too_big(_e):
         flash("That file is too large (25 MB limit).", "error")
         return redirect(request.referrer or url_for("dashboard"))
+
+    @app.errorhandler(HTTPException)
+    def http_error(e: HTTPException):
+        titles = {400: "Request problem", 401: "Not signed in", 403: "Not allowed",
+                  404: "Not found", 405: "Not allowed"}
+        return render_template("error.html", code=e.code, title=titles.get(e.code, e.name),
+                               message=e.description), e.code
+
+    @app.errorhandler(Exception)
+    def unexpected(e: Exception):
+        if isinstance(e, HTTPException):
+            return http_error(e)
+        log.exception("Unhandled error on %s %s", request.method, request.path)
+        return render_template("error.html", code=500, title="Something went wrong",
+                               message="The app hit an unexpected error. Nothing was changed. "
+                                       "Go back and try again; if it keeps happening, tell the administrator."), 500
 
     return app

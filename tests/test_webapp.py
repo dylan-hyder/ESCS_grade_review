@@ -165,7 +165,65 @@ def test_clear_errors(env):
     bb.expired = True
     page = cd.post(f"/course/{cid}/build", follow_redirects=True, data={
         "csrf": cd.csrf, "percent_column": "Final Percent"}).get_data(as_text=True)
-    assert "grade-review login" in page
+    assert "sign in to Blackboard again" in page
+    assert "Sign in to Blackboard" not in page                   # only admins get the button
+    admin_page = login(app, ADMIN).get("/").get_data(as_text=True)
+    assert "Sign in to Blackboard" in admin_page                  # banner with the sign-in button
+
+
+def test_network_and_unexpected_errors_are_friendly(env):
+    app, bb, _ = env
+    refreshed(app)
+    cid = course_id(app, "CS110")
+    cd = login(app, CD)
+    store = app.extensions["grade_review"]["store"]
+
+    import requests
+    def offline(*a, **k):
+        raise requests.ConnectionError("no route")
+    bb.course_members = offline
+    page = cd.post(f"/course/{cid}/build", follow_redirects=True, data={
+        "csrf": cd.csrf, "percent_column": "Final Percent"}).get_data(as_text=True)
+    assert "reach Blackboard" in page and store.course(cid).version == 0
+
+    def boom(*a, **k):
+        raise KeyError("surprise")
+    bb.course_members = boom
+    page = cd.post(f"/course/{cid}/build", follow_redirects=True, data={
+        "csrf": cd.csrf, "percent_column": "Final Percent"}).get_data(as_text=True)
+    assert "Nothing was saved" in page and "Traceback" not in page
+
+
+def test_unhandled_error_renders_error_page(env):
+    app, _, _ = env
+    refreshed(app)
+    store = app.extensions["grade_review"]["store"]
+    store.events = lambda cid: 1 / 0
+    r = login(app, ADMIN).get(f"/course/{course_id(app, 'CS110')}")
+    assert r.status_code == 500 and "Something went wrong" in r.get_data(as_text=True)
+    r = login(app, ADMIN).get("/course/99999")
+    assert r.status_code == 404 and "Not found" in r.get_data(as_text=True)
+
+
+def test_admin_sign_in_runs_in_background(env):
+    app, _, _ = env
+    bb = app.extensions["grade_review"]["bb"]
+    import threading
+    release = threading.Event()
+    sentinel = object()
+    assert bb.start_login(lambda: (release.wait(5), sentinel)[1])
+    assert bb.state == "signing-in"
+    assert not bb.start_login(lambda: sentinel)                   # only one browser at a time
+    admin = login(app, ADMIN)
+    assert admin.get("/admin/blackboard/status").get_json()["state"] == "signing-in"
+    release.set()
+    bb._login_thread.join(5)
+    assert bb.state == "connected" and bb.get() is sentinel
+
+    assert bb.start_login(lambda: (_ for _ in ()).throw(RuntimeError("window closed")))
+    bb._login_thread.join(5)
+    assert bb.state == "expired" and "window closed" in bb.message
+    assert post(login(app, CD), "/admin/blackboard/sign-in").status_code == 403
 
 
 def test_files_need_permission(env):

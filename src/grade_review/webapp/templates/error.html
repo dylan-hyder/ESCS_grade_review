@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} · Grade Review{% endblock %}
+{% block body %}
+<div class="card" style="max-width:640px">
+  <h1>{{ title }}</h1>
+  <p>{{ message }}</p>
+  <p class="small muted">Error {{ code }}</p>
+  <p><a class="btn secondary" href="javascript:history.back()">Go back</a>
+     <a class="btn" href="{{ url_for('dashboard') }}">Dashboard</a></p>
+</div>
+{% endblock %}
