@@ -128,8 +128,7 @@ If `bridge-test` times out:
 | View | Filter | For |
 |---|---|---|
 | My Courses | `Course Director` is equal to `[Me]` | Course directors (send them this link) |
-| XO Queue | `Status` = `XO Review` | XO |
-| Dept Head Queue | `Status` = `Dept Head Review` | Dept Head |
+| Final Review | `Status` = `Final Review`; show XO Decision, Dept Head Decision | XO and Dept Head (pending approvals are also in Teams → Approvals) |
 | Dashboard | Group by `Status`; filter `Term`; show Students, Avg GPA, GPA Change | Everyone |
 | Needs Course Director | `Course Director` is empty | Admin, after each sync |
 | Errors | `Status` = `Error` | Admin |
@@ -193,45 +192,86 @@ If something fails, Status = **Error** with the reason in *Processing Error*. Fo
 column name produces a list of the gradebook's actual columns. The course director fixes it and
 clicks Submit again.
 
-## 8. Flow: approvals (Course Director → XO → Dept Head)
+## 8. Flow: approvals (Course Director → XO and Dept Head in parallel)
 
-Create an automated cloud flow:
+One automated cloud flow, "Grade Review Approvals", runs the whole chain for one course. Only
+standard connectors are used (SharePoint, Approvals).
 
-**Trigger:** SharePoint **When an item is created or modified** (Grade Review Tracker).
-Under *Settings → Trigger conditions*, add:
+**Before you start:** *List settings → Versioning settings*, set *Create a version each time you
+edit an item* = **Yes**. The "did Status change?" check below needs version history.
+
+**Rename each action as you add it**, using the names in **bold** below. The expressions refer to
+actions by name, so a different name breaks them.
+
+### Trigger
+
+SharePoint **When an item is created or modified**: Site = your site, List = *Grade Review Tracker*.
+In the trigger's *Settings → Trigger conditions*, add:
 
 ```
 @equals(triggerOutputs()?['body/Status/Value'], 'Instructor Review')
 ```
 
-**Step 1: Course Director confirms**
+### Guard: only start when Status just changed
 
-- **Start and wait for an approval**: *Approve/Reject – First to respond*
-  - Title: `Confirm grade roll-up: @{Title} @{Term}`
-  - Assigned to: `Course Director Email` (the Person column's email)
-  - Details: `Approval Summary`
-  - Item link: `Roll-up PDF`, Item link description: `Open roll-up PDF`
-- **Condition** `Outcome` is equal to `Approve`
-  - **Yes → Update item:** Status = `XO Review`, Instructor Approved By Claims =
-    `Responses Approver email`, Instructor Approved On = `utcNow()`
-  - **No → Update item:** Status = `Returned`, Review Comments = `Course Director: <Responses Comments>`,
-    then **Terminate** (Succeeded)
+Without this, any edit to the row while it waits in *Instructor Review* (a comment or an attachment)
+would start a second, duplicate chain.
 
-**Step 2: XO verifies against Blackboard.** The same pattern, with:
+1. **Get changes**: SharePoint *Get changes for an item or a file (properties only)*.
+   Site and List as above, Id = `ID`, Since = `Trigger Window Start Token`, Include Minor Versions = Yes.
+2. **Status changed**: Condition `body('Get_changes')?['ColumnHasChanged/Status']` is equal to `true`
+   (type `true` with the expression editor so it is a boolean, not text).
+   - True: leave empty.
+   - False: **Terminate**, Status = Cancelled.
 
-- Assigned to: the XO's email
-- Details: `Please compare against Blackboard: @{Blackboard Course}`, then a blank line, then `Approval Summary`
-- Yes: Status = `Dept Head Review`, XO Approved By/On. No: Status = `Returned`, comments prefixed `XO:`
+### Step 1: Course Director confirms
 
-**Step 3: Department Head approves.** The same pattern, with:
+1. **CD approval**: *Start and wait for an approval*, Approval type = *Approve/Reject – First to respond*.
+   - Title: `Confirm grades ready: ` + `Title` + ` ` + `Term`
+   - Assigned to: `Course Director Email(s)`. Several emails separated by `;` are fine.
+   - Details: `**Approving confirms both the roll-up PDF and the gradebook CSV are correct.**`, a blank
+     line, then `Approval Summary`. The summary ends with links to the PDF, the CSV and the Blackboard course.
+   - Item link: `Roll-up PDF`. Item link description: `Open roll-up PDF`
+2. **CD approved**: Condition `Outcome` (from CD approval) is equal to `Approve`.
+   - True → **CD yes**: *Update item*, Id = `ID`, Title = `Title`, Status = `Final Review`,
+     XO Decision = `Pending`, Dept Head Decision = `Pending`, Instructor Approved By Claims = `first(outputs('CD_approval')?['body/responses'])?['responder/email']`,
+     Instructor Approved On = `utcNow()`.
+   - False → **CD no**: *Update item*, Id = `ID`, Title = `Title`, Status = `Returned`, Review Comments =
+     `concat('Course Director (', first(outputs('CD_approval')?['body/responses'])?['responder/displayName'], '): ', first(outputs('CD_approval')?['body/responses'])?['comments'])`,
+     then **Terminate**, Status = Succeeded.
 
-- Title: `Grade approval required - @{Title} | @{Term} Final`
-- Assigned to: the Dept Head's email
-- Details: `**XO verification:** complete (@{XO approver name}, @{XO response date})`, a blank line,
-  then `Approval Summary`
-- Yes: Status = `Approved`, Dept Head Approved By/On. No: Status = `Returned`, comments prefixed `Dept Head:`
+### Step 2: XO and Dept Head approve in parallel
 
-Every *Update item* action also needs `Title` = `Title` (a required field).
+Add these after *CD approved*, not inside it. First add `Final Review` to the Status column's
+choices (*List settings → Status → Choices*).
+
+1. **XO approval**: Approve/Reject – First to respond. Assigned to = the XO's email.
+   Title: `Verify grades: ` + `Title` + ` ` + `Term`.
+   Details: `**Course director confirmed:** ` + `first(outputs('CD_approval')?['body/responses'])?['responder/displayName']`,
+   a blank line, `Please compare against Blackboard: ` + `Blackboard Course`, a blank line, then `Approval Summary`.
+   Same item link as CD approval.
+2. **DH approval**: hover the arrow above *XO approval* → **+** → **Add a parallel branch** →
+   *Start and wait for an approval*. Assigned to = the Dept Head's email.
+   Title: `Grade approval required - ` + `Title` + ` | ` + `Term` + ` Final`. Details: `Approval Summary`.
+   Same item link.
+3. **XO recorded**: *Update item* directly below XO approval, in the same branch. XO Decision =
+   `take(concat(if(equals(outputs('XO_approval')?['body/outcome'], 'Approve'), 'Approved', 'Rejected'), ' – ', first(outputs('XO_approval')?['body/responses'])?['responder/displayName'], if(empty(first(outputs('XO_approval')?['body/responses'])?['comments']), '', concat(': ', first(outputs('XO_approval')?['body/responses'])?['comments']))), 255)`
+4. **DH recorded**: the same, below DH approval, writing Dept Head Decision with `DH_approval`.
+5. **Both approved**: a Condition below the point where the branches join. In *Settings → Run after*
+   it must list both XO recorded and DH recorded. Two rows joined with **AND**:
+   `Outcome` (XO approval) is equal to `Approve`, and `Outcome` (DH approval) is equal to `Approve`.
+   - True → **Approved**: *Update item*, Status = `Approved`,
+     XO Approved By Claims = `first(outputs('XO_approval')?['body/responses'])?['responder/email']`,
+     XO Approved On = `first(outputs('XO_approval')?['body/responses'])?['responseDate']`,
+     Dept Head Approved By Claims / On = the same expressions with `DH_approval`.
+   - False → **Returned**: *Update item*, Status = `Returned`, Review Comments =
+     `concat('XO (', first(outputs('XO_approval')?['body/responses'])?['responder/displayName'], ', ', outputs('XO_approval')?['body/outcome'], '): ', first(outputs('XO_approval')?['body/responses'])?['comments'], ' | Dept Head (', first(outputs('DH_approval')?['body/responses'])?['responder/displayName'], ', ', outputs('DH_approval')?['body/outcome'], '): ', first(outputs('DH_approval')?['body/responses'])?['comments'])`
+
+A rejection does not cancel the other request (the standard Approvals connector cannot cancel one),
+so the flow waits for both answers before it marks the row Returned.
+
+Leave every other field in the *Update item* actions blank. Blank fields are left unchanged.
+The flow's own updates move Status out of *Instructor Review*, so they never re-trigger it.
 
 **On resubmission** (after Returned): the course director fixes the issue and clicks Submit. The worker
 rebuilds the roll-up (Submission Version + 1), and the chain starts again from Step 1.

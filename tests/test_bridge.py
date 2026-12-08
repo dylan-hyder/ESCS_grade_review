@@ -246,3 +246,10 @@ def test_worker_marks_error_with_helpful_message(tmp_path):
     Worker(_cfg(tmp_path), sp=sp, bb=FakeBB(), log=lambda m: None).run_once()
     assert fake.items[1]["Status"] == "Error"
     assert "Columns found: 'Final Grade', 'Overall Grade'" in fake.items[1]["ProcessingError"]
+
+
+def test_file_url_has_no_spaces():
+    from grade_review.sharepoint import file_url
+    url = file_url("https://x.sharepoint.com/sites/d/Shared Documents/Grade Review/", "2026 Fall\CS110/a b.pdf")
+    assert url == "https://x.sharepoint.com/sites/d/Shared%20Documents/Grade%20Review/2026%20Fall/CS110/a%20b.pdf"
+    assert file_url("https://x.sharepoint.com/sites/d/Shared%20Documents", "f.pdf").count("%2520") == 0

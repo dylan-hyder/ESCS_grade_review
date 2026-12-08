@@ -76,7 +76,7 @@ def test_plan_creates_new_rows():
 
 def test_plan_no_change_is_noop():
     rec = record()
-    existing = [{"id": "1", "fields": {**rec.owned_fields(), "CourseDirectorEmail": "x@y", "Status": "XO Review"}}]
+    existing = [{"id": "1", "fields": {**rec.owned_fields(), "CourseDirectorEmail": "x@y", "Status": "Final Review"}}]
     plan = plan_sync([rec], existing)
     assert not plan.creates and not plan.updates
 

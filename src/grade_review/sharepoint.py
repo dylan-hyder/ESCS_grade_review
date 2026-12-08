@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Callable, Iterable
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 from .bridge import Bridge, Response
 from .config import Config
@@ -150,4 +150,11 @@ class SharePoint:
         path = self.library_root / relative_path
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-        return f"{self.library_url}/{quote(relative_path.replace(chr(92), '/'))}"
+        return file_url(self.library_url, relative_path)
+
+
+def file_url(library_url: str, relative_path: str) -> str:
+    """Fully percent-encoded URL (no spaces), so it works as a markdown link in approvals."""
+    parts = urlsplit(library_url.rstrip("/"))
+    path = quote(unquote(parts.path)) + "/" + quote(relative_path.replace("\\", "/"))
+    return urlunsplit((parts.scheme, parts.netloc, path, "", ""))

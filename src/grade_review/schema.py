@@ -15,8 +15,7 @@ STATUSES = [
     "Submitted",         # course director filled in the row and clicked Submit
     "Processing",        # worker is building the roll-up
     "Instructor Review", # roll-up ready; approval sent to course director
-    "XO Review",
-    "Dept Head Review",
+    "Final Review",      # XO and Dept Head approving in parallel
     "Approved",
     "Returned",          # someone rejected; see ReviewComments
     "Error",             # worker failed; see ProcessingError
@@ -85,6 +84,8 @@ COLUMNS: list[Column] = [
     Column("XOApprovedOn", "XO Approved On", "datetime"),
     Column("DeptHeadApprovedBy", "Dept Head Approved By", "person"),
     Column("DeptHeadApprovedOn", "Dept Head Approved On", "datetime"),
+    Column("XODecision", "XO Decision", "text"),              # Pending / Approved – name / Rejected – name: comments
+    Column("DeptHeadDecision", "Dept Head Decision", "text"),
     Column("ReviewComments", "Review Comments", "note"),
     # Written by sync
     Column("BbCourseURL", "Blackboard Course", "text"),
