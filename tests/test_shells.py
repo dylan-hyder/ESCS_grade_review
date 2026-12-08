@@ -47,7 +47,7 @@ class FakeBB:
             return [{"id": "x", "name": "Lab 1"}]
         return [{"id": "cp", "name": "Final Percentage"}, {"id": "cl", "name": "Final Letter Grade"}]
 
-    def column_grades(self, pk, col):
+    def column_grades(self, pk, col, expected=0):
         if col == "cp":
             return [{"userId": u, "displayGrade": {"scaleType": "Percent", "score": self.PCT[u]}} for u in self.ROSTERS[pk]]
         return [{"userId": u, "displayGrade": {"text": self.LET[u]}} for u in self.ROSTERS[pk]]

@@ -22,7 +22,8 @@ class StudentGrade:
     username: str
     percent: float | None
     letter: str
-    section: str = ""
+    section: str = ""          # Course ID of the student's own section (merged courses: the child shell)
+    middle_name: str = ""
 
 
 @dataclass

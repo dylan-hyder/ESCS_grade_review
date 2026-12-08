@@ -72,9 +72,11 @@ def test_merge_sections_counts_students_once():
 
 
 def test_csv_columns():
-    data = grades_csv([StudentGrade("Doe", "Jane", "jd", 91.234, "A-"), StudentGrade("Roe", "Rich", "rr", None, "")])
+    data = grades_csv([StudentGrade("Roe", "Rich", "rr", None, "", "CS110-T1A"),
+                       StudentGrade("Doe", "Jane", "jd", 91.234, "A-", "CS110-T1A", "Q")])
     lines = data.decode("utf-8-sig").splitlines()
-    assert lines == ["Last Name,First Name,Percentage,Letter Grade", "Doe,Jane,91.23,A-", "Roe,Rich,,"]
+    assert lines == ["CourseID,Last Name,First Name,Middle Name,Overall Grade,Percentage",
+                     "CS110-T1A,Doe,Jane,Q,A-,91.23", "CS110-T1A,Roe,Rich,,,"]
 
 
 @pytest.mark.parametrize("text,short", [
@@ -96,3 +98,26 @@ def test_decode_term_code():
     assert decode_term_code("202610-X").long == "Summer 2026"
     assert decode_term_code("COMPSCI110") is None
     assert decode_term_code("202699-G-DFCS-X") is None
+
+
+def test_students_are_labelled_with_their_own_section():
+    from grade_review.blackboard import Person
+    from grade_review.gradebook import fetch_course_grades
+
+    class BB:
+        def gradebook_columns(self, pk):
+            return [{"id": "p", "name": "Final Percent"}, {"id": "l", "name": "Overall Grade"}]
+
+        def column_grades(self, pk, col, expected=0):
+            if col == "p":
+                return [{"userId": u, "displayGrade": {"scaleType": "Percent", "score": 90.0}} for u in ("a", "b")]
+            return [{"userId": u, "displayGrade": {"scaleType": "Tabular", "text": "A-"}} for u in ("a", "b")]
+
+        def section_course_ids(self, pk, wanted=()):
+            return {"_9_1": "202620-G-DFCS-COMPSCI110-T6C"}
+
+    students = [Person("a", "Ann", "Ames", role="Student", user_id="a", middle_name="Q", child_course_pk="_9_1"),
+                Person("b", "Bo", "Burr", role="Student", user_id="b")]       # enrolled in the parent itself
+    rows = fetch_course_grades(BB(), "_1_1", students, "Final Percent", "Overall Grade", "202620-G-DFCS-COMPSCI110")
+    assert [(r.section, r.middle_name) for r in rows] == [
+        ("202620-G-DFCS-COMPSCI110-T6C", "Q"), ("202620-G-DFCS-COMPSCI110", "")]

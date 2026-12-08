@@ -29,7 +29,7 @@ class FakeBB:
     def gradebook_columns(self, pk):
         return [{"id": "h", "name": "HW 1"}, {"id": "p", "name": "Final Percent"}, {"id": "l", "name": "Overall Grade"}]
 
-    def column_grades(self, pk, col):
+    def column_grades(self, pk, col, expected=0):
         if col == "p":
             return [{"userId": f"s{i}", "displayGrade": {"scaleType": "Percent", "score": 95.0 - 10 * i}} for i in range(3)]
         return [{"userId": f"s{i}", "displayGrade": {"scaleType": "Tabular", "text": self.letters[i]}} for i in range(3)]

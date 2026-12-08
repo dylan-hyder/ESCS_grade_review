@@ -84,15 +84,22 @@ def fetch_course_grades(
     columns = client.gradebook_columns(course_pk)
     pct_col = find_column(columns, percent_column, "percentage")
     letter_col = find_column(columns, letter_column, "letter grade")
-    pct_by_user = {g.get("userId"): g for g in client.column_grades(course_pk, pct_col["id"])}
-    letter_by_user = {g.get("userId"): g for g in client.column_grades(course_pk, letter_col["id"])}
+    with ThreadPoolExecutor(max_workers=2) as pool:      # both columns at once
+        pct_rows, letter_rows = pool.map(lambda col: client.column_grades(course_pk, col["id"], expected=len(students)),
+                                         (pct_col, letter_col))
+    pct_by_user = {g.get("userId"): g for g in pct_rows}
+    letter_by_user = {g.get("userId"): g for g in letter_rows}
     check_letter_display(letter_by_user.values(), letter_column)
+    # Merged courses: label each student with the section shell they enrolled through.
+    child_pks = {s.child_course_pk for s in students if s.child_course_pk}
+    section_ids = client.section_course_ids(course_pk, child_pks) if child_pks else {}
     return [
         StudentGrade(
             s.family_name, s.given_name, s.username,
             read_percent(pct_by_user.get(s.user_id), pct_col),
             read_letter(letter_by_user.get(s.user_id)),
-            section_label,
+            section_ids.get(s.child_course_pk) or section_label,
+            s.middle_name,
         )
         for s in students
     ]
@@ -193,13 +200,15 @@ def fetch_grades(
     return GradePull(grades, notes, sources)
 
 
-CSV_HEADERS = ["Last Name", "First Name", "Percentage", "Letter Grade"]
+# Same columns as Blackboard's grade approval export.
+CSV_HEADERS = ["CourseID", "Last Name", "First Name", "Middle Name", "Overall Grade", "Percentage"]
 
 
 def grades_csv(grades: Iterable[StudentGrade]) -> bytes:
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\r\n")
     w.writerow(CSV_HEADERS)
-    for g in grades:
-        w.writerow([g.last_name, g.first_name, "" if g.percent is None else f"{g.percent:.2f}", g.letter])
+    for g in sorted(grades, key=lambda g: (g.section, g.last_name.lower(), g.first_name.lower())):
+        w.writerow([g.section, g.last_name, g.first_name, g.middle_name, g.letter,
+                    "" if g.percent is None else f"{g.percent:.2f}"])
     return buf.getvalue().encode("utf-8-sig")   # BOM so Excel opens it cleanly

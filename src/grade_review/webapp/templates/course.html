@@ -69,7 +69,7 @@ iframe.pdf { width: 100%; height: 78vh; min-height: 520px; border: 1px solid var
           <textarea id="comments" name="comments" rows="3">{{ c.comments }}</textarea>
         </div>
         <div class="field"><button class="btn" id="build-btn">{% if c.version %}Rebuild{% else %}Build roll-up{% endif %}</button>
-          <span class="hint">Takes a few seconds.</span></div>
+          <span class="hint">Takes a few seconds (up to ~15 for the largest courses).</span></div>
       </form>
     </div>
     {% endif %}

@@ -8,6 +8,7 @@ to Blackboard.
 from __future__ import annotations
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, Iterator
@@ -45,6 +46,8 @@ class Person:
     role: str = ""
     user_id: str = ""       # Blackboard user primary key, joins to gradebook rows
     available: bool = True  # False for disabled/dropped enrollments
+    middle_name: str = ""
+    child_course_pk: str = ""  # merged courses: the section shell the student is enrolled through
 
     @property
     def display_name(self) -> str:
@@ -64,6 +67,8 @@ class Person:
             role=m.get("courseRoleId", ""),
             user_id=m.get("userId", ""),
             available=(m.get("availability") or {}).get("available", "Yes") != "No",
+            middle_name=name.get("middle", "") or "",
+            child_course_pk=m.get("childCourseId", "") or "",
         )
 
 
@@ -159,6 +164,7 @@ class BlackboardClient:
         self.base_url = base_url.rstrip("/")
         self.session = session
         self._terms_raw: list[dict] | None = None
+        self._term_course_ids: dict[str, dict[str, str]] = {}
 
     # ---- transport -------------------------------------------------------
     def _get(self, path: str, params: dict | None = None) -> dict:
@@ -230,6 +236,28 @@ class BlackboardClient:
         rows = self._paged(f"{API}/v3/courses", {"termId": term_id, "fields": self.COURSE_FIELDS})
         return [Course.from_api(raw) for raw in rows if is_current(raw, terms, now, grace_days)]
 
+    def section_course_ids(self, course_pk: str, wanted: Iterable[str] = ()) -> dict[str, str]:
+        """{course pk: Course ID} for a merged course's section shells, including sections you
+        can't open (Blackboard lists them in the term even when it hides the course itself).
+
+        Searches for shells whose Course ID contains the parent's (fast: a handful of rows);
+        only if some wanted sections are still missing does it list the whole term."""
+        me = self._get(f"{API}/v3/courses/{course_pk}", {"fields": "termId,courseId"})
+        term_id, parent_id = me.get("termId"), me.get("courseId", "")
+        wanted = set(wanted)
+        found: dict[str, str] = {}
+        if parent_id:
+            # (Blackboard won't combine courseId and termId searches; the ID already carries the term.)
+            params = {"courseId": parent_id, "fields": "id,courseId"}
+            found = {c["id"]: c.get("courseId", "") for c in self._paged(f"{API}/v3/courses", params)}
+        if term_id and not wanted <= set(found):
+            if term_id not in self._term_course_ids:
+                self._term_course_ids[term_id] = {
+                    c["id"]: c.get("courseId", "")
+                    for c in self._paged(f"{API}/v3/courses", {"termId": term_id, "fields": "id,courseId"})}
+            found = {**self._term_course_ids[term_id], **found}
+        return found
+
     def courses_for_term(self, term: Term, username: str, discovery: str = "memberships") -> list[Course]:
         """A specific (e.g. past) term, for back-filling; normal runs use current_courses."""
         if discovery == "term":
@@ -238,8 +266,8 @@ class BlackboardClient:
         return list(courses.values())
 
     # Only what we use: a fraction of the full user record, which matters for 600-student shells.
-    MEMBER_FIELDS = ("userId,courseRoleId,availability.available,"
-                     "user.userName,user.name.given,user.name.family,user.contact.email")
+    MEMBER_FIELDS = ("userId,courseRoleId,childCourseId,availability.available,"
+                     "user.userName,user.name.given,user.name.middle,user.name.family,user.contact.email")
 
     def course_members(self, course_pk: str, roles: Iterable[str] | None = None) -> list[Person]:
         wanted = {r.lower() for r in roles} if roles else None
@@ -259,5 +287,23 @@ class BlackboardClient:
     def gradebook_columns(self, course_pk: str) -> list[dict]:
         return list(self._paged(f"{API}/v2/courses/{course_pk}/gradebook/columns"))
 
-    def column_grades(self, course_pk: str, column_id: str) -> list[dict]:
-        return list(self._paged(f"{API}/v2/courses/{course_pk}/gradebook/columns/{column_id}/users"))
+    GRADE_PAGE = 200    # Blackboard's page size for gradebook rows
+
+    def column_grades(self, course_pk: str, column_id: str, expected: int = 0) -> list[dict]:
+        """Every student's grade in one column.
+
+        Calculated columns take Blackboard ~3 s per page, so when the class size is known
+        the pages are requested in parallel instead of one after another."""
+        path = f"{API}/v2/courses/{course_pk}/gradebook/columns/{column_id}/users"
+        if expected <= self.GRADE_PAGE:
+            return list(self._paged(path))
+        offsets = range(0, expected, self.GRADE_PAGE)
+        with ThreadPoolExecutor(max_workers=min(8, len(offsets))) as pool:
+            pages = list(pool.map(lambda o: self._get(path, {"offset": o, "limit": self.GRADE_PAGE}), offsets))
+        rows = [r for page in pages for r in page.get("results", [])]
+        next_page = (pages[-1].get("paging") or {}).get("nextPage")
+        while next_page:                       # more rows than expected (e.g. dropped students)
+            data = self._get(next_page)
+            rows += data.get("results", [])
+            next_page = (data.get("paging") or {}).get("nextPage")
+        return rows
