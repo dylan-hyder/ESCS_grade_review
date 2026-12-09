@@ -112,9 +112,11 @@ def cmd_serve(args) -> None:
         loopback = ipaddress.ip_address(host).is_loopback
     except ValueError:
         loopback = host == "localhost"
-    if cfg.app.auth == "dev" and not loopback:
-        raise ValueError("app.auth = \"dev\" lets anyone pick who they are, so it only runs on 127.0.0.1. "
-                         "Use auth = \"header\" behind a CAC-checking proxy to serve other computers.")
+    # Disabled by request (2026-12-09) so the app can listen on 0.0.0.0. With auth = "dev",
+    # anyone who can reach the app can sign in as anyone. Restore before the firewall is opened.
+    # if cfg.app.auth == "dev" and not loopback:
+    #     raise ValueError("app.auth = \"dev\" lets anyone pick who they are, so it only runs on 127.0.0.1. "
+    #                      "Use auth = \"header\" behind a CAC-checking proxy to serve other computers.")
     app = create_app(cfg)
     print(f"Grade review app: http://{host}:{args.port}  (Ctrl+C to stop)")
     serve(app, host=host, port=args.port, threads=8)
