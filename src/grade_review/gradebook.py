@@ -24,7 +24,7 @@ def find_column(columns: list[dict], name: str, kind: str) -> dict:
         if (c.get("name") or c.get("displayName") or "").strip().lower() == wanted:
             return c
     names = ", ".join(repr(c.get("name")) for c in columns[:40])
-    hint = " Check 'Percentage Column' on the course's row." if kind == "percentage" else ""
+    hint = " Choose the percentage column from the list." if kind == "percentage" else ""
     raise BlackboardError(f"Gradebook has no {kind} column named {name!r}.{hint} Columns found: {names}")
 
 
@@ -89,7 +89,7 @@ def check_letter_display(grades: Iterable[dict], letter_column: str) -> None:
         shown = "percentages" if kinds == {"Percent"} else "scores"
         raise ValueError(
             f"The '{letter_column}' column is showing {shown}, not letter grades. In Blackboard, edit that "
-            f"column and set its grade display to Letter, then click Submit again."
+            f"column and set its grade display to Letter, then build again."
         )
 
 

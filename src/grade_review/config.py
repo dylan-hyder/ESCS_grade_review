@@ -7,8 +7,8 @@ import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
-# Local, per-user storage for the browser profile, Blackboard cookies and the
-# Microsoft token cache. Deliberately outside the repo: these are credentials.
+# Local, per-user storage for the browser profile, Blackboard cookies and the app's
+# data. Deliberately outside the repo: these are credentials and student data.
 DATA_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share") / "grade_review"
 
 
@@ -42,21 +42,6 @@ class BlackboardConfig:
 
 
 @dataclass
-class SharePointConfig:
-    # No app registration: the "Grade Review Files" library is synced with OneDrive, and
-    # list operations go through the "Grade Review Bridge" Power Automate flow.
-    library_local_path: str = ""      # the synced folder on this PC
-    library_url: str = ""             # the library's address in the browser (for links)
-    list_name: str = "Grade Review Tracker"
-    bridge_timeout_seconds: int = 900
-
-
-@dataclass
-class WorkerConfig:
-    poll_seconds: int = 300
-
-
-@dataclass
 class AppConfig:
     """The review web app (`grade-review serve`)."""
     # "dev": pick who you are on a login page; only allowed on 127.0.0.1 (prototype).
@@ -79,8 +64,6 @@ class AppConfig:
 @dataclass
 class Config:
     blackboard: BlackboardConfig
-    sharepoint: SharePointConfig
-    worker: WorkerConfig = field(default_factory=WorkerConfig)
     app: AppConfig = field(default_factory=AppConfig)
     # course key -> last name / full name / email, a list of them, or "*" for all instructors
     course_directors: dict = field(default_factory=dict)
@@ -107,8 +90,6 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         raise ValueError("config.toml is missing the [blackboard] section")
     return Config(
         blackboard=_build(BlackboardConfig, raw["blackboard"], "blackboard"),
-        sharepoint=_build(SharePointConfig, raw.get("sharepoint", {}), "sharepoint"),
-        worker=_build(WorkerConfig, raw.get("worker", {}), "worker"),
         app=_build(AppConfig, raw.get("app", {}), "app"),
         course_directors=dict(raw.get("course_directors", {})),
     )

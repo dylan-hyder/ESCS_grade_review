@@ -39,7 +39,7 @@ term_codes = { "10" = ["summer", 0], "20" = ["fall", 0], "30" = ["spring", 0] }
 # Gradebook columns (exact names, case-insensitive), read exactly as Blackboard shows them.
 # Letter grade: the same column in every course.
 letter_column_name = "Overall Grade"
-# Percentage: each course director names theirs in 'Percentage Column' on the tracker row
+# Percentage: each course director picks theirs in the app when building the roll-up
 # (or with `rollup --percent-column`). Set a name here only to use it as a fallback.
 percent_column_name = ""
 
@@ -48,22 +48,8 @@ instructor_roles = ["Instructor"]
 
 # If your Blackboard has a dedicated role for course directors, put its
 # courseRoleId here. Otherwise: one instructor -> they're the course director;
-# several -> left blank for you to assign in SharePoint.
+# several -> none until you list them under [course_directors] below.
 course_director_role = ""
-
-[sharepoint]
-# No app registration needed (see docs/sharepoint-setup.md):
-#  1. Choose a SharePoint folder (an existing one is fine), restrict its access, and sync it.
-#  2. Build the "Grade Review Bridge" flow (standard connectors only).
-# The synced folder on this PC (File Explorer -> right-click the folder -> Copy as path):
-library_local_path = 'C:\Users\YOU\YOUR ORG\Department Site - Grade Review Files'
-# Its plain web address: site / library / folder (the Documents library is "Shared Documents"):
-library_url = "https://YOURTENANT.sharepoint.com/sites/YourDepartmentSite/Grade Review Files"
-list_name = "Grade Review Tracker"
-bridge_timeout_seconds = 900   # how long to wait for the bridge flow per round trip
-
-[worker]
-poll_seconds = 300   # how often `grade-review worker` checks for submitted courses
 
 [app]
 # The review web app: `grade-review serve`, then open http://127.0.0.1:8000
@@ -77,9 +63,9 @@ dept_heads = ["depthead@example.edu"]
 
 [course_directors]
 # Course key = last name, full name or email of a Blackboard instructor in that course,
-# a list of them, or "*" for every instructor. Listed courses are always applied by
-# sync; courses not listed get Blackboard's guess (only when there's a single instructor),
-# and anyone you pick by hand in SharePoint is kept.
+# a list of them, or "*" for every instructor. Applied each time courses are refreshed
+# from Blackboard; courses not listed get Blackboard's guess (only when there's a single
+# instructor).
 # CS210 = "Bolton"
 # CS471 = ["Phan", "Todd"]
 # CS499 = "*"

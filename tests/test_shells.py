@@ -62,14 +62,14 @@ def test_fetch_grades_reads_parent_and_independent_shell_only():
 
 
 def _cfg(**bb):
-    from grade_review.config import BlackboardConfig, Config, SharePointConfig
-    return Config(BlackboardConfig(base_url="https://bb", username="me", **bb), SharePointConfig())
+    from grade_review.config import BlackboardConfig, Config
+    return Config(BlackboardConfig(base_url="https://bb", username="me", **bb))
 
 
 def test_build_review_uses_row_percent_column_and_overall_grade_letter():
     import pytest
     from grade_review.terms import parse_term
-    from grade_review.worker import build_review
+    from grade_review.review import build_review
 
     class OverallGradeBB(FakeBB):
         def gradebook_columns(self, pk):
@@ -81,7 +81,7 @@ def test_build_review_uses_row_percent_column_and_overall_grade_letter():
     assert out.rollup.summary.n == 3
     assert out.rollup.grade_columns == ["Final Grade", "Overall Grade"]
 
-    with pytest.raises(ValueError, match="Percentage Column"):
+    with pytest.raises(ValueError, match="No percentage column given"):
         build_review(OverallGradeBB(), _cfg(), term=parse_term("Fall 2026"), course_code="CS210", course_name="x", **shells)
     with pytest.raises(Exception, match="no percentage column named 'Final %'.*Columns found: 'Final Grade'"):
         build_review(OverallGradeBB(), _cfg(), term=parse_term("Fall 2026"), course_code="CS210",
@@ -96,10 +96,3 @@ def test_letter_column_showing_percent_is_a_clear_error():
         check_letter_display(pct, "Overall Grade")
     check_letter_display([{"displayGrade": {"scaleType": "Tabular", "text": "A"}}], "Overall Grade")
     check_letter_display([], "Overall Grade")
-
-
-def test_non_pdf_car_is_reported():
-    from grade_review.worker import pick_car_attachment
-    choice, notes = pick_car_attachment([{"FileName": "CS110 CAR.docx"}])
-    assert choice is None and "must be a PDF" in notes[0]
-    assert pick_car_attachment([]) == (None, [])

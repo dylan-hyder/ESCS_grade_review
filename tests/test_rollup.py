@@ -1,9 +1,8 @@
 from grade_review.car import CarData, HistoryPoint
 from grade_review.grading import StudentGrade
-from grade_review.rollup import approval_markdown, build_rollup, summary_fields
+from grade_review.rollup import build_rollup, summary_fields
 from grade_review.rollup_pdf import render_pdf
 from grade_review.terms import TermLabel
-from grade_review.worker import pick_car_attachment
 
 S = lambda y: TermLabel.of("spring", y)  # noqa: E731
 
@@ -50,12 +49,9 @@ def test_same_term_car_is_cross_checked():
     assert all(p.term < S(2026) for p in r.history)
 
 
-def test_summary_fields_and_markdown():
-    r = _rollup()
-    f = summary_fields(r)
+def test_summary_fields():
+    f = summary_fields(_rollup())
     assert f["Students"] == 3 and f["PrevGPA"] == 3.28 and f["DFRate"] == 33.33
-    md = approval_markdown(r, "https://pdf", "https://csv", "https://bb")
-    assert "**Students:** 3" in md and "[Grade roll-up (PDF)](https://pdf)" in md
 
 
 def test_pdf_renders():
@@ -64,22 +60,9 @@ def test_pdf_renders():
     assert render_pdf(_rollup(car=None, grades=[])).startswith(b"%PDF")   # empty/edge case still renders
 
 
-def test_pick_car_attachment():
-    files = [{"FileName": "notes.pdf"}, {"FileName": "CS212_CAR_S26.pdf"}, {"FileName": "x.docx"}]
-    choice, notes = pick_car_attachment(files)
-    assert choice["FileName"] == "CS212_CAR_S26.pdf" and notes
-    assert pick_car_attachment([{"FileName": "a.docx"}])[0] is None
-
-
 def test_cys_car_matches_course_key_regardless_of_case():
     r = build_rollup(course_code="CyS435", course_name="x", term=S(2027), grades=GRADES, car=_car(code="CYS435"))
     assert not any("not CyS435" in w for w in r.warnings)
-
-
-def test_course_label_prefers_sync_key_over_editable_title():
-    from grade_review.worker import course_label
-    assert course_label({"Title": "Confirm grades ready: (F26) INTRO", "SyncKey": "_1_1|CS110"}) == "CS110"
-    assert course_label({"Title": "CS110"}) == "CS110"
 
 
 def test_pdf_names_course_director_but_not_instructors():

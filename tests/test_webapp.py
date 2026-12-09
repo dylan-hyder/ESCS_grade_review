@@ -6,7 +6,7 @@ import pytest
 
 from grade_review.blackboard import Course as BbCourse
 from grade_review.blackboard import Person, SessionExpired, Term
-from grade_review.config import AppConfig, BlackboardConfig, Config, SharePointConfig
+from grade_review.config import AppConfig, BlackboardConfig, Config
 from grade_review.sync import CourseRecord
 from grade_review.webapp import create_app
 
@@ -48,7 +48,7 @@ def collector(client, cfg):
 
 @pytest.fixture
 def env(tmp_path):
-    cfg = Config(BlackboardConfig(base_url="https://bb", username="me"), SharePointConfig(),
+    cfg = Config(BlackboardConfig(base_url="https://bb", username="me"),
                  app=AppConfig(admins=[ADMIN], xo=[XO_EMAIL], dept_heads=[DH_EMAIL]))
     bb = FakeBB()
     app = create_app(cfg, bb_factory=lambda: bb, collector=collector, storage_dir=tmp_path)

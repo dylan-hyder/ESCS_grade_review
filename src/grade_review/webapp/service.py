@@ -14,7 +14,7 @@ from ..config import Config
 from ..rollup import summary_fields
 from ..sync import CourseRecord, collect
 from ..terms import parse_term
-from ..worker import _safe, build_review
+from ..review import _safe, build_review
 from .store import (APPROVED, DRAFT, FINAL_REVIEW, NOT_STARTED, PENDING, RETURNED, Course, Store, now)
 
 EDITABLE = (NOT_STARTED, DRAFT, RETURNED)

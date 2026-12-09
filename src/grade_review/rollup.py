@@ -147,7 +147,7 @@ def fmt_change(x: float | None) -> str:
 
 
 def summary_fields(r: Rollup) -> dict:
-    """Numbers written onto the SharePoint row (dashboard + approval flow)."""
+    """Headline numbers stored with each build and shown on the course page."""
     s = r.summary
 
     def rnd(x, d):
@@ -162,37 +162,3 @@ def summary_fields(r: Rollup) -> dict:
         "PrevGPA": rnd(r.previous.gpa if r.previous else None, 3),
         "GPAChange": rnd(r.gpa_change, 3),
     }
-
-
-def approval_markdown(r: Rollup, pdf_url: str = "", csv_url: str = "", bb_url: str = "") -> str:
-    """Text for the Power Automate approval 'Details' field (Approvals support basic markdown)."""
-    s = r.summary
-    dist = " · ".join(f"{k} {s.distribution.get(k, 0)}" for k in LETTERS)
-    lines = [
-        f"**{r.course_code} | {r.term.short} final grades** (submission version {r.submission_version})",
-        "",
-        f"- **Students:** {s.n}",
-        f"- **Course mean:** {fmt_pct(s.mean)}",
-        f"- **Average GPA:** {fmt_gpa(s.avg_gpa)}",
-        f"- **Std. deviation:** {'—' if s.std is None else f'{s.std:.2f} pp'}",
-        f"- **D/F rate:** {fmt_pct(None if s.df_rate is None else s.df_rate * 100)}",
-        "",
-        f"**Distribution:** {dist}",
-        "",
-    ]
-    if r.previous:
-        lines += [
-            f"**GPA trend:** previous ({r.previous.term.short}) {fmt_gpa(r.previous.gpa)}, "
-            f"prior {len(r.history)} offerings mean {fmt_gpa(r.prior_mean)}, "
-            f"change {fmt_change(r.gpa_change)}",
-            "",
-        ]
-    if r.warnings:
-        lines += ["**Review notes:**"] + [f"- {w}" for w in r.warnings] + [""]
-    if r.comments:
-        lines += [f"**Course director comments:** {r.comments}", ""]
-    links = [f"[{label}]({url})" for label, url in
-             (("Grade roll-up (PDF)", pdf_url), ("Gradebook (CSV)", csv_url), ("Blackboard course", bb_url)) if url]
-    if links:
-        lines.append(" | ".join(links))
-    return "\n".join(lines).strip()

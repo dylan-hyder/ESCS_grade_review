@@ -1,4 +1,4 @@
-"""Term -> Blackboard courses -> SharePoint tracker rows (one row per course, all sections)."""
+"""Blackboard courses -> one record per course (all its sections), with instructors and course directors."""
 
 from __future__ import annotations
 
@@ -6,14 +6,12 @@ import csv
 from concurrent.futures import ThreadPoolExecutor
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable
 
 from .blackboard import BlackboardClient, BlackboardError, Course, Person, Term, filter_courses
 from .config import Config
 from .gradebook import active_students
-from .schema import SYNC_OWNED_FIELDS
 from .terms import decode_term_code, parse_term
 
 
@@ -93,26 +91,13 @@ class CourseRecord:
 
     @property
     def course_director_email(self) -> str:
-        """All course directors' emails, ';'-separated (what the approval flow sends to)."""
+        """All course directors' emails, ';'-separated."""
         return ";".join(self.course_director_emails)
 
     @property
     def instructors_text(self) -> str:
         return "; ".join(f"{p.display_name} <{p.email or p.username}>" for p in self.instructors)
 
-    def owned_fields(self) -> dict:
-        fields = {
-            "Title": self.key,
-            "Term": self.term.name or self.term.external_id,
-            "CourseName": self.courses[0].name,
-            "Instructors": self.instructors_text,
-            "BbCourseURL": self.course_urls[0],
-            "BbCoursePK": ";".join(c.pk for c in self.courses),
-            "BbSections": ";".join(c.course_id for c in self.courses),
-            "SyncKey": self.sync_key,
-        }
-        assert set(fields) == set(SYNC_OWNED_FIELDS)
-        return fields
 
 
 def pick_course_director(instructors: list[Person], director_role: str = "") -> Person | None:
@@ -222,94 +207,6 @@ def collect(
     return records
 
 
-@dataclass
-class SyncPlan:
-    creates: list[dict]
-    updates: list[tuple[str, dict]]      # (item_id, changed fields)
-    missing_in_bb: list[dict]            # SharePoint rows for this term no longer found in Blackboard
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _norm_emails(text: str | None) -> str:
-    return ";".join(sorted(e.strip().lower() for e in (text or "").split(";") if e.strip()))
-
-
-def plan_sync(records: Iterable[CourseRecord], existing: Iterable[dict]) -> SyncPlan:
-    """Pure diff: what to create/update so SharePoint matches Blackboard.
-
-    Never touches workflow fields (Status, approvals, comments, outputs).
-    Course directors: ones listed in config.toml are always applied; Blackboard's
-    automatic guess only fills a row that has no course director yet, so people
-    picked by hand in SharePoint survive a re-sync.
-    """
-    records, existing = list(records), list(existing)
-    by_key = {i["fields"].get("SyncKey"): i for i in existing if i["fields"].get("SyncKey")}
-    now = _now()
-    creates, updates, seen = [], [], set()
-
-    for rec in records:
-        seen.add(rec.sync_key)
-        owned = rec.owned_fields()
-        item = by_key.get(rec.sync_key)
-        if item is None:
-            creates.append(
-                {**owned, "CourseDirectorEmail": rec.course_director_email, "Status": "Not Started", "LastSynced": now}
-            )
-            continue
-        current = item["fields"]
-        changed = {k: v for k, v in owned.items() if (current.get(k) or "") != v}
-        has_director = current.get("CourseDirectorEmail") or current.get("CourseDirectorId")
-        if rec.directors_from_config:
-            if rec.course_director_email and _norm_emails(current.get("CourseDirectorEmail")) != _norm_emails(rec.course_director_email):
-                changed["CourseDirectorEmail"] = rec.course_director_email
-        elif not has_director and rec.course_director_email:
-            changed["CourseDirectorEmail"] = rec.course_director_email
-        if changed:
-            changed["LastSynced"] = now
-            updates.append((item["id"], changed))
-
-    synced_terms = {r.sync_key.split("|")[0] + "|" for r in records}
-    missing = [
-        i for i in existing
-        if str(i["fields"].get("SyncKey", "")).startswith(tuple(synced_terms)) and i["fields"]["SyncKey"] not in seen
-    ]
-    return SyncPlan(creates, updates, missing)
-
-
-def push_to_sharepoint(sp, records: list[CourseRecord], dry_run: bool = False,
-                       log: Callable[[str], None] = print) -> SyncPlan:
-    """Create/update tracker rows via the bridge (3 round trips: read, people, write)."""
-    select = ["Id", "CourseDirectorEmail", "CourseDirectorId", *SYNC_OWNED_FIELDS]
-    existing = [{"id": str(i["Id"]), "fields": i} for i in sp.items(select)]
-    plan = plan_sync(records, existing)
-    log(f"SharePoint: {len(plan.creates)} to create, {len(plan.updates)} to update.")
-    for item in plan.missing_in_bb:
-        log(f"  ! In SharePoint but not in Blackboard (left alone): {item['fields'].get('Title')}")
-    if dry_run or not (plan.creates or plan.updates):
-        return plan
-
-    # Course Director is a (multi-)Person column: resolve emails to SharePoint user ids first.
-    def emails(fields):
-        return [e for e in (fields.get("CourseDirectorEmail") or "").split(";") if e]
-
-    all_emails = [e for f in plan.creates for e in emails(f)] + [e for _, u in plan.updates for e in emails(u)]
-    ids = sp.ensure_users(all_emails)
-
-    def with_people(fields):
-        if "CourseDirectorEmail" not in fields:
-            return fields
-        uids = [ids[e.lower()] for e in emails(fields) if e.lower() in ids]
-        return {**fields, "CourseDirectorId": uids}
-
-    requests = [sp.create_item_req(with_people(f)) for f in plan.creates]
-    requests += [sp.update_item_req(item_id, with_people(f)) for item_id, f in plan.updates]
-    sp.run(requests)
-    return plan
-
-
 CSV_HEADERS = [
     "Course", "Course Name", "Term", "Course Director Email", "Instructors",
     "Sections", "Blackboard Course", "Blackboard PKs", "Sync Key",
@@ -323,9 +220,9 @@ def write_csv(records: Iterable[CourseRecord], path: str | Path) -> Path:
         w = csv.writer(fh)
         w.writerow(CSV_HEADERS)
         for r in records:
-            f = r.owned_fields()
             w.writerow([
-                f["Title"], f["CourseName"], f["Term"], r.course_director_email, f["Instructors"],
-                f["BbSections"], f["BbCourseURL"], f["BbCoursePK"], f["SyncKey"],
+                r.key, r.courses[0].name, r.term.name or r.term.external_id, r.course_director_email,
+                r.instructors_text, ";".join(c.course_id for c in r.courses), r.course_urls[0],
+                ";".join(c.pk for c in r.courses), r.sync_key,
             ])
     return path
