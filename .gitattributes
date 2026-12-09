@@ -1,0 +1,4 @@
+# Store text files with LF in the repo; each OS checks them out its own way.
+* text=auto
+*.pdf binary
+*.png binary

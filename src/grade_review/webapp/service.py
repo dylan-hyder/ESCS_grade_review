@@ -119,6 +119,20 @@ def _course_lock(course_id: int) -> threading.Lock:
         return _build_locks.setdefault(course_id, threading.Lock())
 
 
+def stored_path(storage: Path, rel: str) -> Path:
+    """A file path saved in the database, resolved under `storage` on any OS.
+
+    Paths are saved with '/' (see `_rel`); rows written on Windows before that may use '\\'.
+    """
+    return storage.joinpath(*rel.replace("\\", "/").split("/"))
+
+
+def _rel(path: Path) -> str:
+    """How a file under the storage folder is recorded: forward slashes, so the database
+    works on Windows and macOS alike."""
+    return path.as_posix()
+
+
 def build(store: Store, storage: Path, client: BlackboardClient, cfg: Config, c: Course, user: User,
           percent_column: str, comments: str, car: tuple[str, bytes] | None) -> Course:
     """Pull grades now and produce the roll-up PDF + CSV (a few seconds)."""
@@ -144,10 +158,11 @@ def build(store: Store, storage: Path, client: BlackboardClient, cfg: Config, c:
         car_rel, car_name = c.car_file, c.car_name            # keep the previous CAR unless replaced
         if car is not None:
             car_name = car[0]
-            car_rel = str(base / "car" / f"v{version}_{_safe(Path(car_name).stem)}.pdf")
-            (storage / car_rel).parent.mkdir(parents=True, exist_ok=True)
-            (storage / car_rel).write_bytes(car[1])
-        car_bytes = (storage / car_rel).read_bytes() if car_rel and (storage / car_rel).exists() else None
+            car_rel = _rel(base / "car" / f"v{version}_{_safe(Path(car_name).stem)}.pdf")
+            stored_path(storage, car_rel).parent.mkdir(parents=True, exist_ok=True)
+            stored_path(storage, car_rel).write_bytes(car[1])
+        car_bytes = (stored_path(storage, car_rel).read_bytes()
+                     if car_rel and stored_path(storage, car_rel).exists() else None)
 
         try:
             out = build_review(
@@ -161,9 +176,9 @@ def build(store: Store, storage: Path, client: BlackboardClient, cfg: Config, c:
 
         out_dir = base / f"v{version}"
         (storage / out_dir).mkdir(parents=True, exist_ok=True)
-        pdf_rel, csv_rel = str(out_dir / out.pdf_name), str(out_dir / out.csv_name)
-        (storage / pdf_rel).write_bytes(out.pdf)
-        (storage / csv_rel).write_bytes(out.csv)
+        pdf_rel, csv_rel = _rel(out_dir / out.pdf_name), _rel(out_dir / out.csv_name)
+        stored_path(storage, pdf_rel).write_bytes(out.pdf)
+        stored_path(storage, csv_rel).write_bytes(out.csv)
 
         s = out.rollup.summary
         stats = summary_fields(out.rollup) | {"Distribution": s.distribution, "Other": s.other_grades}

@@ -14,8 +14,8 @@ a gradebook CSV.
 | **XO and Dept Head** | Approve or return, in parallel. Returned courses go back to the course director to rebuild |
 
 Blackboard is read with **the admin's own Blackboard session**. You log in yourself in a real browser
-window (SSO as usual); the code never sees a password and keeps only the session cookies, in
-`%LOCALAPPDATA%\grade_review`. When the session expires, sign in again from the banner in the app
+window (SSO as usual); the code never sees a password and keeps only the session cookies, in the
+app's data folder (see *Data handling*). When the session expires, sign in again from the banner in the app
 or with `grade-review login`.
 
 ### Outputs
@@ -38,22 +38,39 @@ Instructions for course directors and instructors: [docs/Grade_Submission_Guide.
 
 ## Setup
 
+Works on **Windows** and **macOS** with Python 3.11 or newer (macOS's built-in Python is too old:
+install one from python.org or `brew install python`). Google Chrome (or Microsoft Edge, set
+`browser = "edge"` in `config.toml`) is needed for the Blackboard sign-in window.
+
+Windows (PowerShell):
+
 ```powershell
-python -m venv .venv
+py -3 -m venv .venv
 .venv\Scripts\python.exe -m pip install -e ".[dev]"
 copy config.example.toml config.toml   # then edit it
 ```
 
-PowerShell may block `Activate.ps1`; run the tools from `.venv\Scripts\` directly as below.
+macOS (Terminal):
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -e ".[dev]"
+cp config.example.toml config.toml     # then edit it
+```
+
+PowerShell may block `Activate.ps1`; running the tools from the virtual environment directly, as
+below, avoids it. On macOS you can `source .venv/bin/activate` and drop the `.venv/bin/` prefix.
 
 ## Usage
 
-```powershell
-.venv\Scripts\grade-review.exe serve      # the review app: http://127.0.0.1:8000
-.venv\Scripts\grade-review.exe login      # sign in to Blackboard (window closes by itself)
-.venv\Scripts\grade-review.exe terms      # list term names
-.venv\Scripts\grade-review.exe courses --csv output\courses.csv          # courses Blackboard finds
-.venv\Scripts\grade-review.exe rollup --course CS471 --percent-column "Final Grade" --car C:\path\CS471_CAR_S25.pdf
+Windows: `.venv\Scripts\grade-review.exe <command>`. macOS: `.venv/bin/grade-review <command>`.
+
+```text
+grade-review serve        # the review app: http://127.0.0.1:8000
+grade-review login        # sign in to Blackboard (the window closes by itself)
+grade-review terms        # list term names
+grade-review courses --csv output/courses.csv                # courses Blackboard finds
+grade-review rollup --course CS471 --percent-column "Final Grade" --car path/to/CS471_CAR_S25.pdf
 ```
 
 `--term "Fall 2025"` on `courses` or `rollup` targets a specific past term instead of Current Courses.
@@ -63,12 +80,16 @@ status, approvals or comments.
 
 ## Data handling
 
-Gradebook data is FERPA-protected. The app keeps its database, roll-ups, CSVs and CARs in
-`%LOCALAPPDATA%\grade_review\app`, outside the repository. Local `rollup` output lands in `output\`.
-`config.toml`, `output\`, `*.csv` and `*.pdf` are git-ignored (except the PDF guide in `docs\`).
+Gradebook data is FERPA-protected. The app keeps its Blackboard session, database, roll-ups,
+CSVs and CARs in a per-user folder outside the repository: `%LOCALAPPDATA%\grade_review` on
+Windows, `~/Library/Application Support/grade_review` on macOS (`GRADE_REVIEW_DATA_DIR`
+overrides it). Local `rollup` output lands in `output/`. `config.toml`, `output/`, `*.csv` and
+`*.pdf` are git-ignored (except the PDF guide in `docs/`).
 
 ## Tests
 
-```powershell
-.venv\Scripts\python.exe -m pytest
+```text
+python -m pytest          # from the virtual environment, on Windows or macOS
 ```
+
+GitHub runs the tests on Windows and macOS for every push (`.github/workflows/tests.yml`).

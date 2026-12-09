@@ -304,7 +304,7 @@ def create_app(cfg: Config, *, bb_factory: Callable[[], object] | None = None,
         rel = {"pdf": c.pdf_file, "csv": c.csv_file, "car": c.car_file}.get(kind)
         if not rel:
             abort(404)
-        path = (storage / rel).resolve()
+        path = service.stored_path(storage, rel).resolve()
         if storage.resolve() not in path.parents or not path.exists():
             abort(404)
         return send_file(path, as_attachment=kind == "csv", download_name=path.name,

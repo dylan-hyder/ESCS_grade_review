@@ -109,6 +109,7 @@ def test_full_review_flow(env):
     c = app.extensions["grade_review"]["store"].course(cid)
     assert c.status == "Draft" and c.version == 1 and c.stats_dict["Students"] == 3
     assert (storage / c.pdf_file).read_bytes().startswith(b"%PDF")
+    assert "\\" not in c.pdf_file + c.csv_file                   # portable between Windows and macOS
     csv = cd.get(f"/course/{cid}/file/csv")
     assert csv.headers["Cache-Control"] == "no-store" and b"Last Name" in csv.data
 
@@ -241,3 +242,15 @@ def test_files_need_permission(env):
 def test_dev_login_refuses_non_local_host():
     from grade_review.cli import main
     assert main(["--config", "config.example.toml", "serve", "--host", "0.0.0.0"]) == 1
+
+
+def test_file_saved_with_windows_path_still_downloads(env):
+    app, _, storage = env
+    refreshed(app)
+    cid = course_id(app, "CS110")
+    post(login(app, CD), f"/course/{cid}/build", percent_column="Final Percent")
+    store = app.extensions["grade_review"]["store"]
+    c = store.course(cid)
+    store.update(cid, "test", "legacy path", pdf_file=c.pdf_file.replace("/", "\\"))   # a row written on Windows
+    r = login(app, CD).get(f"/course/{cid}/file/pdf")
+    assert r.status_code == 200 and r.data.startswith(b"%PDF")

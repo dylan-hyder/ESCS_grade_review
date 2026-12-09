@@ -3,13 +3,29 @@
 from __future__ import annotations
 
 import os
+import sys
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
-# Local, per-user storage for the browser profile, Blackboard cookies and the app's
-# data. Deliberately outside the repo: these are credentials and student data.
-DATA_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share") / "grade_review"
+
+def _default_data_dir() -> Path:
+    """Per-user app data folder, outside the repo (credentials and student data live here).
+
+    Windows: %LOCALAPPDATA%\\grade_review. macOS: ~/Library/Application Support/grade_review.
+    Linux: $XDG_DATA_HOME/grade_review or ~/.local/share/grade_review.
+    GRADE_REVIEW_DATA_DIR overrides all of these.
+    """
+    if os.environ.get("GRADE_REVIEW_DATA_DIR"):
+        return Path(os.environ["GRADE_REVIEW_DATA_DIR"]).expanduser()
+    if sys.platform == "win32" and os.environ.get("LOCALAPPDATA"):
+        return Path(os.environ["LOCALAPPDATA"]) / "grade_review"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "grade_review"
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "grade_review"
+
+
+DATA_DIR = _default_data_dir()
 
 
 @dataclass
