@@ -54,6 +54,26 @@ def _capture(driver) -> dict:
     }
 
 
+def _follow_open_window(driver) -> bool:
+    """After a failed read: switch to a still-open window and return True, or False if all are closed."""
+    try:
+        handles = driver.window_handles
+    except Exception:
+        return False  # browser process is gone
+    if not handles:
+        return False
+    try:
+        if driver.current_window_handle in handles:
+            return True
+    except Exception:
+        pass
+    try:
+        driver.switch_to.window(handles[-1])
+    except Exception:
+        pass
+    return True
+
+
 def _session_from(state: dict) -> requests.Session:
     s = requests.Session()
     s.headers["User-Agent"] = state.get("user_agent", "grade-review")
@@ -110,8 +130,12 @@ def browser_login(cfg: Config, timeout: float = 600, poll: float = 3,
                 time.sleep(poll)
                 try:
                     state = _capture(driver)
-                except Exception as e:  # window closed by the user
-                    raise SessionExpired("The sign-in window was closed before login finished.") from e
+                except Exception as e:
+                    # Mid-redirect (SSO/CAC pages) the page can't be scripted for a moment, or the
+                    # login moved to another tab. Only give up when no browser window is left.
+                    if not _follow_open_window(driver):
+                        raise SessionExpired("The sign-in window was closed before login finished.") from e
+                    continue
                 client = _client(cfg, state)
                 try:
                     ok = client.is_authenticated(cfg.blackboard.username)
