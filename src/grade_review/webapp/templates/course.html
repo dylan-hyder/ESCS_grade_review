@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{{ c.course_key }} · Grade Review{% endblock %}
+{% block title %}{{ c.course_key }} · ESCS Grade Review{% endblock %}
 {% macro chip(status) %}<span class="chip s-{{ status|replace(' ', '-') }}">{{ status }}</span>{% endmacro %}
 {% macro decision(d) %}{% if d %}<span class="chip d-{{ d }}">{{ d }}</span>{% else %}<span class="muted">—</span>{% endif %}{% endmacro %}
 {% block head %}
