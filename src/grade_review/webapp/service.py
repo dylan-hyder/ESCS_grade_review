@@ -10,9 +10,9 @@ from pathlib import Path
 from typing import Callable
 
 from ..blackboard import BlackboardClient
-from ..config import Config
+from ..config import Config, save_course_director
 from ..rollup import summary_fields
-from ..sync import CourseRecord, collect
+from ..sync import CourseRecord, collect, normalize_key
 from ..terms import parse_term
 from ..review import _safe, build_review
 from .store import (APPROVED, DRAFT, FINAL_REVIEW, NOT_STARTED, PENDING, RETURNED, Course, Store, now)
@@ -92,6 +92,34 @@ def refresh_courses(store: Store, client: BlackboardClient, cfg: Config, who: st
                     collector: Callable = collect) -> tuple[int, int, int]:
     records = collector(client, cfg)
     return store.upsert_from_blackboard([record_to_row(r) for r in records], who)
+
+
+def set_course_director(store: Store, cfg: Config, c: Course, choice: str, who: str) -> str:
+    """Admin picks the course director from the course's Blackboard instructors.
+
+    Saved on the course now and in config.toml's [course_directors], so later refreshes keep it.
+    `choice` is an instructor's email, or "*" for every instructor. Returns their names.
+    """
+    with_email = [i for i in c.instructor_list if i.get("email")]
+    if choice == "*":
+        chosen, spec = with_email, "*"
+    else:
+        chosen = [i for i in with_email if i["email"] == choice.strip().lower()]
+        spec = chosen[0]["email"] if chosen else ""
+    if not chosen:
+        raise ReviewError("Choose one of the course's Blackboard instructors.")
+    if cfg.config_path:
+        try:
+            save_course_director(cfg.config_path, c.course_key, spec)
+        except (OSError, ValueError) as e:
+            raise ReviewError(f"Couldn't save the course director to config.toml: {e}") from e
+    for k in [k for k in cfg.course_directors if normalize_key(k) == normalize_key(c.course_key)]:
+        del cfg.course_directors[k]
+    cfg.course_directors[c.course_key] = spec
+    names = ", ".join(i["name"] for i in chosen)
+    store.update(c.id, who, "Set course director", names,
+                 director_emails=";".join(i["email"] for i in chosen), director_names=names)
+    return names
 
 
 PERCENT_HINT = re.compile(r"percent|%|final|total|overall|grade", re.I)

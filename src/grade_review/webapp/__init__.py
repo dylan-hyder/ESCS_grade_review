@@ -240,8 +240,9 @@ def create_app(cfg: Config, *, bb_factory: Callable[[], object] | None = None,
         counts = {s: sum(1 for c in courses if c.status == s) for s in STATUSES}
         waiting = [c for c in courses if user.waiting_on_me(c)]
         shown = [c for c in courses if not status or c.status == status]
+        no_director = sum(1 for c in courses if not c.director_list)
         return render_template("dashboard.html", courses=shown, counts=counts, status=status,
-                               waiting=waiting, total=len(courses))
+                               waiting=waiting, total=len(courses), no_director=no_director)
 
     @app.route("/course/<int:course_id>")
     def course(course_id: int):
@@ -322,6 +323,19 @@ def create_app(cfg: Config, *, bb_factory: Callable[[], object] | None = None,
         except ReviewError as e:
             flash(str(e), "error")
         return redirect(url_for("dashboard"))
+
+    @app.route("/admin/course/<int:course_id>/director", methods=["POST"])
+    def set_director(course_id: int):
+        if not g.user.admin:
+            abort(403)
+        c = course_or_404(course_id)
+        try:
+            names = service.set_course_director(store, cfg, c, request.form.get("director", ""), g.user.email)
+            flash(f"{c.course_key}: course director set to {names}. Saved in config.toml, "
+                  "so refreshing from Blackboard keeps it.", "ok")
+        except ReviewError as e:
+            flash(str(e), "error")
+        return redirect(url_for("dashboard", status=request.form.get("status") or None))
 
     @app.route("/admin/blackboard/sign-in", methods=["POST"])
     def bb_sign_in():

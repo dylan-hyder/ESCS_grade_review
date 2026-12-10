@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import sys
 import tomllib
 from dataclasses import dataclass, field, fields
@@ -85,6 +87,7 @@ class Config:
     # course key -> last name / full name / email, a list of them, or "*" for all instructors
     course_directors: dict = field(default_factory=dict)
     data_dir: Path = DATA_DIR
+    config_path: Path | None = None     # where this was loaded from, so the app can save to it
 
 
 def _build(cls, raw: dict, section: str):
@@ -109,4 +112,39 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         blackboard=_build(BlackboardConfig, raw["blackboard"], "blackboard"),
         app=_build(AppConfig, raw.get("app", {}), "app"),
         course_directors=dict(raw.get("course_directors", {})),
+        config_path=path,
     )
+
+
+def _norm_key(key: str) -> str:
+    return re.sub(r"[\s\-_]", "", key).upper()
+
+
+def save_course_director(path: Path, key: str, value: str | list[str]) -> None:
+    """Set `key = value` under [course_directors] in config.toml, keeping the rest of the
+    file (comments included) as it is. Replaces an existing entry for the same course."""
+    text = path.read_bytes().decode("utf-8")
+    nl = "\r\n" if "\r\n" in text else "\n"
+    lines = text.splitlines()
+    entry = f"{json.dumps(key)} = {json.dumps(value)}"
+    header = next((i for i, ln in enumerate(lines) if re.match(r"\s*\[course_directors\]\s*(#.*)?$", ln)), None)
+    if header is None:
+        lines += ["", "[course_directors]", entry]
+    else:
+        end = next((i for i in range(header + 1, len(lines)) if re.match(r"\s*\[", lines[i])), len(lines))
+        for i in range(header + 1, end):
+            m = re.match(r'\s*"?([^"#=]+?)"?\s*=', lines[i])
+            if m and _norm_key(m.group(1)) == _norm_key(key):
+                lines[i] = entry
+                break
+        else:
+            while end > header + 1 and not lines[end - 1].strip():
+                end -= 1
+            lines.insert(end, entry)
+    new = nl.join(lines) + nl
+    parsed = tomllib.loads(new).get("course_directors", {})
+    if parsed.get(key) != value:            # never write a file that doesn't say what we meant
+        raise ValueError(f"Couldn't update [course_directors] for {key} in {path}.")
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(new.encode("utf-8"))
+    os.replace(tmp, path)

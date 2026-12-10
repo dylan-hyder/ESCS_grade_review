@@ -254,3 +254,35 @@ def test_file_saved_with_windows_path_still_downloads(env):
     store.update(cid, "test", "legacy path", pdf_file=c.pdf_file.replace("/", "\\"))   # a row written on Windows
     r = login(app, CD).get(f"/course/{cid}/file/pdf")
     assert r.status_code == 200 and r.data.startswith(b"%PDF")
+
+
+def test_admin_picks_missing_course_director_and_it_is_saved(tmp_path):
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text('[blackboard]\nbase_url = "https://bb"\n\n[course_directors]\n# keep this comment\n')
+    a = Person("a", "Ann", "Able", "ann@x.edu", "Instructor")
+    b = Person("b", "Bo", "Baker", "bo@x.edu", "Instructor")
+
+    def two_instructors(client, cfg):
+        c = BbCourse("_1_1", "202620-G-DFCS-COMPSCI499-101", "Capstone", instructors=[a, b], students=3)
+        return [CourseRecord(Term("F26", "", "Fall 2026"), "CS499-101", [c], ["https://bb/1"], [])]
+
+    cfg = Config(BlackboardConfig(base_url="https://bb", username="me"),
+                 app=AppConfig(admins=[ADMIN], xo=[XO_EMAIL], dept_heads=[DH_EMAIL]), config_path=cfg_file)
+    app = create_app(cfg, bb_factory=FakeBB, collector=two_instructors, storage_dir=tmp_path / "data")
+    admin = login(app, ADMIN)
+    post(admin, "/admin/refresh")
+    page = admin.get("/").get_data(as_text=True)
+    assert "1 course without a course director" in page and 'value="bo@x.edu"' in page
+    cid = course_id(app, "CS499-101")
+
+    assert post(login(app, "bo@x.edu"), f"/admin/course/{cid}/director", director="bo@x.edu").status_code == 403
+    post(admin, f"/admin/course/{cid}/director", director="nobody@x.edu")
+    assert "Choose one of the course" in admin.get("/").get_data(as_text=True)
+
+    post(admin, f"/admin/course/{cid}/director", director="bo@x.edu")
+    store = app.extensions["grade_review"]["store"]
+    assert store.course(cid).director_list == ["bo@x.edu"]
+    assert cfg.course_directors == {"CS499-101": "bo@x.edu"}
+    saved = cfg_file.read_text()
+    assert '"CS499-101" = "bo@x.edu"' in saved and "# keep this comment" in saved
+    assert "without a course director" not in admin.get("/").get_data(as_text=True)

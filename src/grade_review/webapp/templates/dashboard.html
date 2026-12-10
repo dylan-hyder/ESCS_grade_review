@@ -17,6 +17,14 @@
   {% endif %}
 </div>
 
+{% if user.admin and no_director %}
+<div class="card" style="margin-bottom:16px; border-left: 4px solid var(--accent);">
+  <strong>{{ no_director }} course{{ '' if no_director == 1 else 's' }} without a course director.</strong>
+  <span class="muted small">Blackboard couldn't tell who it is (usually several instructors). Choose one in the
+  <em>Course director</em> column below; it's saved in config.toml, so you won't have to choose again.</span>
+</div>
+{% endif %}
+
 {% if waiting %}
 <div class="card" style="margin-bottom:16px; border-left: 4px solid var(--accent);">
   <h2>Waiting on you</h2>
@@ -54,7 +62,21 @@
   <tr>
     <td><a href="{{ url_for('course', course_id=c.id) }}"><strong>{{ c.course_key }}</strong></a>
       <div class="muted small">{{ c.course_name }} · {{ c.term }}</div></td>
-    <td class="small">{{ c.director_names or '—' }}</td>
+    <td class="small">
+      {% if c.director_names %}{{ c.director_names }}
+      {% elif user.admin and c.instructor_list|selectattr('email')|list %}
+      <form method="post" action="{{ url_for('set_director', course_id=c.id) }}" class="director-pick">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="status" value="{{ status or '' }}">
+        <select name="director" required aria-label="Course director for {{ c.course_key }}">
+          <option value="">Choose course director…</option>
+          {% for i in c.instructor_list if i.email %}<option value="{{ i.email }}">{{ i.name }}</option>{% endfor %}
+          {% if c.instructor_list|selectattr('email')|list|length > 1 %}<option value="*">All instructors</option>{% endif %}
+        </select>
+        <button class="btn secondary">Save</button>
+      </form>
+      {% elif user.admin %}<span class="muted">No instructors in Blackboard</span>
+      {% else %}—{% endif %}</td>
     <td>{{ chip(c.status) }}{% if c.version %} <span class="muted small">v{{ c.version }}</span>{% endif %}</td>
     <td class="num">{{ num(s.get('Students'), '%d') }}</td>
     <td class="num">{{ num(s.get('CourseMean'), '%.1f') }}</td>
