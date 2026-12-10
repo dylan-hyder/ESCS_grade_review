@@ -21,3 +21,13 @@ def test_save_course_director_keeps_the_rest_of_the_file(tmp_path):
     g.write_text('[blackboard]\nbase_url = "x"\n')
     save_course_director(g, "CS110", "*")                      # no section yet: added
     assert tomllib.loads(g.read_text())["course_directors"] == {"CS110": "*"}
+
+
+def test_save_course_director_writes_an_inline_table(tmp_path):
+    import tomllib
+    from grade_review.config import save_course_director
+
+    f = tmp_path / "config.toml"
+    f.write_text('[course_directors]\n')
+    save_course_director(f, "DS495", {"name": 'Jo "JJ" O\'Neil', "email": "jo@x.edu"})
+    assert tomllib.loads(f.read_text())["course_directors"]["DS495"] == {"name": 'Jo "JJ" O\'Neil', "email": "jo@x.edu"}

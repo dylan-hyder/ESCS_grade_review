@@ -75,7 +75,17 @@
         </select>
         <button class="btn secondary">Save</button>
       </form>
-      {% elif user.admin %}<span class="muted">No instructors in Blackboard</span>
+      {% elif user.admin %}
+      <div class="muted small">No instructors in Blackboard. Enter the course director:</div>
+      <form method="post" action="{{ url_for('set_director', course_id=c.id) }}" class="director-pick director-entry">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="status" value="{{ status or '' }}">
+        <input type="text" name="name" required placeholder="Name" list="known-people" autocomplete="off"
+               aria-label="Course director's name for {{ c.course_key }}">
+        <input type="email" name="email" required placeholder="Email (to sign in)"
+               aria-label="Course director's email for {{ c.course_key }}">
+        <button class="btn secondary">Save</button>
+      </form>
       {% else %}—{% endif %}</td>
     <td>{{ chip(c.status) }}{% if c.version %} <span class="muted small">v{{ c.version }}</span>{% endif %}</td>
     <td class="num">{{ num(s.get('Students'), '%d') }}</td>
@@ -95,4 +105,20 @@
   </tbody>
 </table>
 </div>
+{% if known_people %}
+<datalist id="known-people">
+  {% for p in known_people %}<option value="{{ p.name }}" data-email="{{ p.email }}">{{ p.email }}</option>{% endfor %}
+</datalist>
+<script>
+// Picking a known person's name fills in their email; anyone else, the admin types one.
+document.querySelectorAll(".director-entry input[name=name]").forEach(function (nameInput) {
+  nameInput.addEventListener("change", function () {
+    var email = nameInput.form.querySelector("input[name=email]");
+    var match = Array.prototype.find.call(document.querySelectorAll("#known-people option"),
+                                          function (o) { return o.value === nameInput.value; });
+    if (match && !email.value) { email.value = match.dataset.email; }
+  });
+});
+</script>
+{% endif %}
 {% endblock %}

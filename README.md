@@ -24,7 +24,9 @@ session.
 
 - **Roll-up PDF:** course snapshot (number of students, mean, GPA, std. dev., D/F rate), letter-grade
   distribution with this term's and last offering's percentages, GPA trend for the previous
-  5 offerings vs. now, review notes, course director comments.
+  5 offerings vs. now, review notes, course director comments, and a routing status block
+  (Course Director, XO, Dept Head: *Pending*, or *Approved* with the date and time). The PDF is
+  updated as each approval comes in.
 - **Gradebook CSV:** `CourseID, Last Name, First Name, Middle Name, Overall Grade, Score, Percentage`.
 
 The **historical trend** comes from the CAR. A CAR's section 4 (its own offering) plus its
@@ -113,8 +115,9 @@ Then, in a browser:
 2. Click **Refresh courses from Blackboard**. Each course gets a row and its course director.
 3. Check that every course has a course director. For any that don't (usually courses with several
    instructors), choose one from the drop-down in the *Course director* column and click **Save**.
-   The choice is saved in `config.toml` under `[course_directors]`, so you won't have to choose
-   again next time.
+   If Blackboard shows no instructors for a course, type in the course director's name and email
+   instead; the email is what they sign in to the app with. Either way the choice is saved in
+   `config.toml` under `[course_directors]`, so you won't have to choose again next time.
 
 The app is ready when every course has a course director. Course directors can then sign in, build
 their roll-ups and confirm them.

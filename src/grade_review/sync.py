@@ -125,9 +125,16 @@ def match_directors(spec, instructors: list[Person]) -> tuple[list[Person], list
     """
     if spec == "*":
         return list(instructors), []
-    names = [spec] if isinstance(spec, str) else list(spec)
+    names = [spec] if isinstance(spec, (str, dict)) else list(spec)
     found, missing = [], []
     for name in names:
+        if isinstance(name, dict):       # { name = "Jane Doe", email = "jane@x.edu" }: entered by an admin
+            p = person_from_entry(name, instructors)
+            if p is None:
+                missing.append(f"{name!r} needs an email")
+            elif p not in found:
+                found.append(p)
+            continue
         n = name.strip().lower()
         hits = [p for p in instructors if n in (p.email.lower(), p.display_name.lower(), p.family_name.lower(), p.username.lower())]
         if len(hits) == 1:
@@ -136,6 +143,21 @@ def match_directors(spec, instructors: list[Person]) -> tuple[list[Person], list
         else:
             missing.append(f"{name!r} {'matches several instructors' if hits else 'is not an instructor in Blackboard'}")
     return found, missing
+
+
+def person_from_entry(entry: dict, instructors: list[Person] = ()) -> Person | None:
+    """A course director the admin typed in (name + email), who may not be a Blackboard
+    instructor of the course. The email is what they sign in to the app with."""
+    email = str(entry.get("email", "")).strip().lower()
+    if "@" not in email:
+        return None
+    for p in instructors:                       # in Blackboard after all: use their record
+        if p.email.lower() == email:
+            return p
+    name = str(entry.get("name", "")).strip()
+    given, _, family = name.rpartition(" ")
+    return Person(username=email, given_name=given or family, family_name=family if given else "",
+                  email=email, role="Course director")
 
 
 def _safe_members(client: BlackboardClient, course: Course):

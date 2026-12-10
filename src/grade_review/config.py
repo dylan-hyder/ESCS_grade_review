@@ -120,13 +120,21 @@ def _norm_key(key: str) -> str:
     return re.sub(r"[\s\-_]", "", key).upper()
 
 
-def save_course_director(path: Path, key: str, value: str | list[str]) -> None:
+def _toml(value) -> str:
+    if isinstance(value, str):
+        return json.dumps(value)            # a JSON string is a valid TOML basic string
+    if isinstance(value, dict):
+        return "{ " + ", ".join(f"{k} = {_toml(v)}" for k, v in value.items()) + " }"
+    return "[" + ", ".join(_toml(v) for v in value) + "]"
+
+
+def save_course_director(path: Path, key: str, value: str | list | dict) -> None:
     """Set `key = value` under [course_directors] in config.toml, keeping the rest of the
     file (comments included) as it is. Replaces an existing entry for the same course."""
     text = path.read_bytes().decode("utf-8")
     nl = "\r\n" if "\r\n" in text else "\n"
     lines = text.splitlines()
-    entry = f"{json.dumps(key)} = {json.dumps(value)}"
+    entry = f"{json.dumps(key)} = {_toml(value)}"
     header = next((i for i, ln in enumerate(lines) if re.match(r"\s*\[course_directors\]\s*(#.*)?$", ln)), None)
     if header is None:
         lines += ["", "[course_directors]", entry]

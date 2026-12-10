@@ -286,3 +286,67 @@ def test_admin_picks_missing_course_director_and_it_is_saved(tmp_path):
     saved = cfg_file.read_text()
     assert '"CS499-101" = "bo@x.edu"' in saved and "# keep this comment" in saved
     assert "without a course director" not in admin.get("/").get_data(as_text=True)
+
+
+def test_admin_enters_director_for_course_without_instructors(tmp_path):
+    from grade_review.sync import match_directors
+
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text('[blackboard]\nbase_url = "https://bb"\n\n[course_directors]\n')
+
+    def no_instructors(client, cfg):
+        c = BbCourse("_1_1", "202620-G-DFCS-DATASCI495-101", "Topics", instructors=[], students=3)
+        rec = CourseRecord(Term("F26", "", "Fall 2026"), "DS495", [c], ["https://bb/1"], [])
+        spec = cfg.course_directors.get("DS495")     # as collect() does on each refresh
+        rec.course_directors = match_directors(spec, [])[0] if spec else []
+        return [rec]
+
+    cfg = Config(BlackboardConfig(base_url="https://bb", username="me"),
+                 app=AppConfig(admins=[ADMIN], xo=[XO_EMAIL], dept_heads=[DH_EMAIL]), config_path=cfg_file)
+    app = create_app(cfg, bb_factory=FakeBB, collector=no_instructors, storage_dir=tmp_path / "data")
+    admin = login(app, ADMIN)
+    post(admin, "/admin/refresh")
+    assert "No instructors in Blackboard. Enter the course director" in admin.get("/").get_data(as_text=True)
+    cid = course_id(app, "DS495")
+
+    post(admin, f"/admin/course/{cid}/director", name="Jane Doe", email="not-an-email")
+    assert "Enter the course director&#39;s email" in admin.get("/").get_data(as_text=True)
+
+    post(admin, f"/admin/course/{cid}/director", name="  Jane   Doe ", email="Jane.Doe@X.edu")
+    store = app.extensions["grade_review"]["store"]
+    assert store.course(cid).director_list == ["jane.doe@x.edu"]
+    assert '"DS495" = { name = "Jane Doe", email = "jane.doe@x.edu" }' in cfg_file.read_text()
+
+    post(admin, "/admin/refresh")                      # survives a refresh from Blackboard
+    assert store.course(cid).director_list == ["jane.doe@x.edu"]
+    assert store.course(cid).director_names == "Jane Doe"
+    assert "jane.doe@x.edu" in app.test_client().get("/login").get_data(as_text=True)   # can sign in
+    jane = login(app, "jane.doe@x.edu")
+    assert "DS495" in jane.get("/").get_data(as_text=True)
+
+
+def test_routing_status_on_pdf_follows_approvals(env):
+    import io
+
+    import pdfplumber
+
+    app, _, storage = env
+    store = app.extensions["grade_review"]["store"]
+    refreshed(app)
+    cid = course_id(app, "CS110")
+    cd, xo, dh = login(app, CD), login(app, XO_EMAIL), login(app, DH_EMAIL)
+
+    def routing_text():
+        pdf = (storage / store.course(cid).pdf_file).read_bytes()
+        text = "\n".join(p.extract_text() for p in pdfplumber.open(io.BytesIO(pdf)).pages)
+        return text[text.index("ROUTING STATUS"):]
+
+    post(cd, f"/course/{cid}/build", percent_column="Final Percent")
+    assert routing_text().count("Pending") == 3
+    post(cd, f"/course/{cid}/confirm")
+    text = routing_text()
+    assert re.search(r"Course Director Approved \w{3} \d+, \d{4} \d\d:\d\d", text) and text.count("Pending") == 2
+    post(xo, f"/course/{cid}/decide", role="xo", decision="approve")
+    assert "XO Approved" in routing_text() and "Dept Head Pending" in routing_text()
+    post(dh, f"/course/{cid}/decide", role="dh", decision="approve")
+    assert "Dept Head Approved" in routing_text() and "Pending" not in routing_text()

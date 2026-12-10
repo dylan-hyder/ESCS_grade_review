@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import json
+import pickle
 import re
 import threading
+from datetime import datetime, timezone
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
 from ..blackboard import BlackboardClient
 from ..config import Config, save_course_director
+from ..rollup_pdf import RoutingLine, render_pdf
 from ..rollup import summary_fields
 from ..sync import CourseRecord, collect, normalize_key
 from ..terms import parse_term
@@ -108,6 +111,32 @@ def set_course_director(store: Store, cfg: Config, c: Course, choice: str, who: 
         spec = chosen[0]["email"] if chosen else ""
     if not chosen:
         raise ReviewError("Choose one of the course's Blackboard instructors.")
+    _save_director_spec(cfg, c, spec)
+    names = ", ".join(i["name"] for i in chosen)
+    store.update(c.id, who, "Set course director", names,
+                 director_emails=";".join(i["email"] for i in chosen), director_names=names)
+    return names
+
+
+EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+
+
+def enter_course_director(store: Store, cfg: Config, c: Course, name: str, email: str, who: str) -> str:
+    """Admin types in a course director (name + email) for a course Blackboard shows no
+    instructors for. The email is how they sign in. Saved like set_course_director."""
+    name, email = " ".join(name.split()), email.strip().lower()
+    if not name:
+        raise ReviewError("Enter the course director's name.")
+    if not EMAIL.fullmatch(email):
+        raise ReviewError("Enter the course director's email address; it's what they sign in with.")
+    spec = {"name": name, "email": email}
+    _save_director_spec(cfg, c, spec)
+    store.update(c.id, who, "Set course director", f"{name} <{email}> (entered by admin)",
+                 director_emails=email, director_names=name)
+    return name
+
+
+def _save_director_spec(cfg: Config, c: Course, spec) -> None:
     if cfg.config_path:
         try:
             save_course_director(cfg.config_path, c.course_key, spec)
@@ -116,10 +145,19 @@ def set_course_director(store: Store, cfg: Config, c: Course, choice: str, who: 
     for k in [k for k in cfg.course_directors if normalize_key(k) == normalize_key(c.course_key)]:
         del cfg.course_directors[k]
     cfg.course_directors[c.course_key] = spec
-    names = ", ".join(i["name"] for i in chosen)
-    store.update(c.id, who, "Set course director", names,
-                 director_emails=";".join(i["email"] for i in chosen), director_names=names)
-    return names
+
+
+def known_people(courses: list[Course]) -> list[dict]:
+    """Everyone with an email across the courses (instructors and course directors), by name:
+    suggestions when the admin types in a course director."""
+    people: dict[str, str] = {}
+    for c in courses:
+        for i in c.instructor_list:
+            if i.get("email"):
+                people.setdefault(i["email"], i["name"])
+        for e, n in zip(c.director_list, (c.director_names or "").split(", ")):
+            people.setdefault(e, n)
+    return sorted(({"name": n, "email": e} for e, n in people.items()), key=lambda p: p["name"].lower())
 
 
 PERCENT_HINT = re.compile(r"percent|%|final|total|overall|grade", re.I)
@@ -207,6 +245,9 @@ def build(store: Store, storage: Path, client: BlackboardClient, cfg: Config, c:
         pdf_rel, csv_rel = _rel(out_dir / out.pdf_name), _rel(out_dir / out.csv_name)
         stored_path(storage, pdf_rel).write_bytes(out.pdf)
         stored_path(storage, csv_rel).write_bytes(out.csv)
+        # Kept so the PDF's routing block can be redrawn as approvals come in, without
+        # reading Blackboard again (and without the grades changing under the reviewers).
+        _rollup_path(storage, pdf_rel).write_bytes(pickle.dumps(out.rollup))
 
         s = out.rollup.summary
         stats = summary_fields(out.rollup) | {"Distribution": s.distribution, "Other": s.other_grades}
@@ -226,16 +267,19 @@ def build(store: Store, storage: Path, client: BlackboardClient, cfg: Config, c:
 
 # ---- approvals ----------------------------------------------------------------
 
-def confirm(store: Store, c: Course, user: User) -> None:
+def confirm(store: Store, c: Course, user: User, storage: Path | None = None) -> None:
     if not user.can_confirm(c):
         raise ReviewError("Only the course director can confirm a built roll-up.")
     store.update(c.id, user.email, f"Confirmed roll-up v{c.version}", "sent to XO and Dept Head",
                  status=FINAL_REVIEW, confirmed_by=user.email, confirmed_at=now(),
                  xo_decision=PENDING, xo_by="", xo_at="", xo_comment="",
                  dh_decision=PENDING, dh_by="", dh_at="", dh_comment="")
+    if storage:
+        refresh_pdf_routing(store, storage, store.course(c.id))
 
 
-def decide(store: Store, c: Course, user: User, role: str, approve: bool, comment: str) -> None:
+def decide(store: Store, c: Course, user: User, role: str, approve: bool, comment: str,
+           storage: Path | None = None) -> None:
     if role not in user.decision_roles(c):
         raise ReviewError("That decision isn't yours to make, or it has already been made.")
     comment = comment.strip()
@@ -250,3 +294,49 @@ def decide(store: Store, c: Course, user: User, role: str, approve: bool, commen
     elif other == "Approved":
         fields["status"] = APPROVED
     store.update(c.id, user.email, f"{ROLE_TITLES[role]} {decision.lower()} v{c.version}", comment, **fields)
+    if storage:
+        refresh_pdf_routing(store, storage, store.course(c.id))
+
+
+# ---- routing block and email --------------------------------------------------
+
+def format_time(iso: str) -> str:
+    """Stored UTC time -> this computer's local time, e.g. 'Dec 10, 2026 14:32 MST'."""
+    try:
+        dt = datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).astimezone()
+    except ValueError:
+        return iso
+    return f"{dt:%b} {dt.day}, {dt:%Y %H:%M %Z}".strip()
+
+
+def routing_for(c: Course) -> list[RoutingLine]:
+    """Where the roll-up stands with each approver, for the bottom of the PDF."""
+    def line(role: str, decision: str, at: str, by: str) -> RoutingLine:
+        if decision in ("Approved", "Returned"):
+            return RoutingLine(role, decision, format_time(at), by)
+        return RoutingLine(role)
+    return [line("Course Director", "Approved" if c.confirmed_at else "", c.confirmed_at, c.confirmed_by),
+            line("XO", c.xo_decision, c.xo_at, c.xo_by),
+            line("Dept Head", c.dh_decision, c.dh_at, c.dh_by)]
+
+
+def _rollup_path(storage: Path, pdf_rel: str) -> Path:
+    return stored_path(storage, pdf_rel).with_name("rollup.pickle")
+
+
+def refresh_pdf_routing(store: Store, storage: Path, c: Course) -> bool:
+    """Redraw the roll-up PDF with the current routing status. False if it can't be
+    (a roll-up built before routing was added): that PDF is left as it was."""
+    if not c.pdf_file:
+        return False
+    saved = _rollup_path(storage, c.pdf_file)
+    try:
+        rollup = pickle.loads(saved.read_bytes())
+        pdf = render_pdf(rollup, routing_for(c))
+    except FileNotFoundError:
+        return False
+    except Exception as e:      # an old or damaged save: keep the PDF, say so in the history
+        store.update(c.id, "system", "Couldn't update the PDF's routing status", str(e))
+        return False
+    stored_path(storage, c.pdf_file).write_bytes(pdf)
+    return True

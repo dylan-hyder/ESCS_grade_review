@@ -242,7 +242,8 @@ def create_app(cfg: Config, *, bb_factory: Callable[[], object] | None = None,
         shown = [c for c in courses if not status or c.status == status]
         no_director = sum(1 for c in courses if not c.director_list)
         return render_template("dashboard.html", courses=shown, counts=counts, status=status,
-                               waiting=waiting, total=len(courses), no_director=no_director)
+                               waiting=waiting, total=len(courses), no_director=no_director,
+                               known_people=service.known_people(courses) if user.admin else [])
 
     @app.route("/course/<int:course_id>")
     def course(course_id: int):
@@ -282,7 +283,7 @@ def create_app(cfg: Config, *, bb_factory: Callable[[], object] | None = None,
     def confirm(course_id: int):
         c = course_or_404(course_id)
         try:
-            service.confirm(store, c, g.user)
+            service.confirm(store, c, g.user, storage)
             flash("Confirmed. The XO and Dept Head can now review it.", "ok")
         except ReviewError as e:
             flash(str(e), "error")
@@ -293,7 +294,7 @@ def create_app(cfg: Config, *, bb_factory: Callable[[], object] | None = None,
         c = course_or_404(course_id)
         try:
             service.decide(store, c, g.user, request.form.get("role", ""),
-                           request.form.get("decision") == "approve", request.form.get("comment", ""))
+                           request.form.get("decision") == "approve", request.form.get("comment", ""), storage)
             flash("Decision recorded.", "ok")
         except ReviewError as e:
             flash(str(e), "error")
@@ -330,7 +331,11 @@ def create_app(cfg: Config, *, bb_factory: Callable[[], object] | None = None,
             abort(403)
         c = course_or_404(course_id)
         try:
-            names = service.set_course_director(store, cfg, c, request.form.get("director", ""), g.user.email)
+            if "email" in request.form:        # typed in: the course has no Blackboard instructors
+                names = service.enter_course_director(store, cfg, c, request.form.get("name", ""),
+                                                      request.form.get("email", ""), g.user.email)
+            else:
+                names = service.set_course_director(store, cfg, c, request.form.get("director", ""), g.user.email)
             flash(f"{c.course_key}: course director set to {names}. Saved in config.toml, "
                   "so refreshing from Blackboard keeps it.", "ok")
         except ReviewError as e:

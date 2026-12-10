@@ -89,3 +89,15 @@ def test_configured_directors_override_and_join_emails():
     rec.course_directors, rec.directors_from_config = [SMITH, JONES], True
     assert rec.course_director_email == "jane.smith@example.edu;bob.jones@example.edu"
     assert rec.course_director_emails == ["jane.smith@example.edu", "bob.jones@example.edu"]
+
+
+def test_match_directors_entered_by_admin():
+    ann = Person("ann", "Ann", "Able", "ann@x.edu", "Instructor")
+    found, missing = match_directors({"name": "Jane Doe", "email": "Jane@X.edu"}, [ann])
+    assert [(p.display_name, p.email) for p in found] == [("Jane Doe", "jane@x.edu")] and not missing
+    found, _ = match_directors({"name": "Whoever", "email": "ann@x.edu"}, [ann])   # really an instructor
+    assert found == [ann]
+    found, missing = match_directors({"name": "No Email"}, [ann])
+    assert not found and "needs an email" in missing[0]
+    found, _ = match_directors(["Able", {"name": "Jane Doe", "email": "jane@x.edu"}], [ann])
+    assert [p.email for p in found] == ["ann@x.edu", "jane@x.edu"]

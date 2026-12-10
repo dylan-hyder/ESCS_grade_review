@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import io
 import math
+from dataclasses import dataclass
 
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_LEFT
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import inch
-from reportlab.platypus import Flowable, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import Flowable, KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from xml.sax.saxutils import escape
 
 from .grading import LETTERS
@@ -27,6 +28,8 @@ TILE = colors.HexColor("#e9eef5")       # stat tile background
 RULE = colors.HexColor("#d5dbe3")
 WARN_INK = colors.HexColor("#8a4b00")   # status: warning (text-safe amber)
 WARN_BG = colors.HexColor("#fff6e5")
+GOOD_INK = colors.HexColor("#1e6b3a")   # status: approved
+BAD_INK = colors.HexColor("#a12c2c")    # status: returned
 
 PAGE_W, PAGE_H = letter
 MARGIN = 0.6 * inch
@@ -41,6 +44,7 @@ _styles = {
     "small": ParagraphStyle("small", fontName="Helvetica", fontSize=7.5, textColor=MUTED, leading=10),
     "tile_label": ParagraphStyle("tl", fontName="Helvetica", fontSize=8, textColor=MUTED, leading=10),
     "tile_value": ParagraphStyle("tv", fontName="Helvetica-Bold", fontSize=15, textColor=INK, leading=18),
+    "route": ParagraphStyle("route", fontName="Helvetica", fontSize=8.5, textColor=INK, leading=10.5),
     "warn": ParagraphStyle("warn", fontName="Helvetica", fontSize=8.5, textColor=WARN_INK, leading=11),
 }
 
@@ -219,7 +223,40 @@ def _history_block(r: Rollup) -> list:
     return out
 
 
-def render_pdf(r: Rollup) -> bytes:
+@dataclass
+class RoutingLine:
+    """One approval on the roll-up's routing block: who signs, and where it stands."""
+    role: str                 # "Course Director", "XO", "Dept Head"
+    status: str = "Pending"   # "Pending", "Approved" or "Returned"
+    at: str = ""              # when, already formatted for display
+    by: str = ""              # who made the decision
+
+
+DEFAULT_ROUTING = (RoutingLine("Course Director"), RoutingLine("XO"), RoutingLine("Dept Head"))
+
+
+def _routing_block(routing) -> KeepTogether:
+    ink = {"Approved": GOOD_INK, "Returned": BAD_INK}
+    rows = [[_p("<b>ROUTING STATUS</b>", "kicker")] + [_p(h, "small") for h in ("Status", "Date / time", "By")]]
+    for line in routing:
+        color = (ink.get(line.status) or MUTED).hexval().replace("0x", "#")
+        rows.append([_p(f"<b>{escape(line.role)}</b>", "route"),
+                     _p(f"<font color='{color}'><b>{escape(line.status)}</b></font>", "route"),
+                     _p(escape(line.at) or "—", "route"),
+                     _p(escape(line.by) or "—", "route")])
+    t = Table(rows, colWidths=[CONTENT_W * w for w in (0.22, 0.16, 0.27, 0.35)])
+    t.setStyle(TableStyle([
+        ("LINEABOVE", (0, 0), (-1, 0), 0.75, RULE),
+        ("LINEBELOW", (0, 0), (-1, -1), 0.5, RULE),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 0), (-1, -1), 2),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+        ("LEFTPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    return KeepTogether([t])
+
+
+def render_pdf(r: Rollup, routing=DEFAULT_ROUTING) -> bytes:
     s = r.summary
     buf = io.BytesIO()
     generated = r.generated_at.strftime("%d %b %Y %H:%M")
@@ -287,7 +324,7 @@ def render_pdf(r: Rollup) -> bytes:
     story.append(_rule())
     story.append(_p("COURSE DIRECTOR COMMENTS", "h2"))
     story.append(_p(escape(r.comments) if r.comments else "No comments provided.", "body"))
-    story.append(Spacer(1, 10))
+    story.append(Spacer(1, 6))
 
     columns = " and ".join(f"'{c}'" for c in r.grade_columns) or "n/a"
     shells = "; ".join(r.grade_sources) or "n/a"
@@ -295,6 +332,8 @@ def render_pdf(r: Rollup) -> bytes:
     if r.car_term:
         sources += f" History: Course Assessment Report ({r.car_term.long})."
     story.append(_p(sources + " Std. deviation is the sample standard deviation of final percentages.", "small"))
+    story.append(Spacer(1, 6))
+    story.append(_routing_block(routing))
 
     doc.build(story, onFirstPage=footer, onLaterPages=footer)
     return buf.getvalue()
