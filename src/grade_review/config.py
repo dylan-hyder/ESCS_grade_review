@@ -42,6 +42,7 @@ class BlackboardConfig:
     current_grace_days: int = 45      # courses stay 'current' this long after they end
     subject_aliases: dict[str, str] = field(default_factory=dict)
     course_key_overrides: dict[str, str] = field(default_factory=dict)
+    separate_sections: list[str] = field(default_factory=list)   # course keys kept one row per section
     term_codes: dict[str, list] = field(default_factory=dict)
     # Gradebook columns (exact names, case-insensitive). The letter column is department-wide;
     # the percentage column is named by each course director on their tracker row, and this

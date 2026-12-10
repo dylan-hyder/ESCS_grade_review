@@ -20,6 +20,7 @@ def course_key(
     group_pattern: str = "",
     aliases: dict[str, str] | None = None,
     overrides: dict[str, str] | None = None,
+    separate: Iterable[str] | None = None,
 ) -> str:
     """Group key for a Blackboard Course ID; sections sharing a key become one review row.
 
@@ -28,20 +29,27 @@ def course_key(
 
     overrides win over everything: {"COMPSCI110-KBRAUN": "CS110H"} sends any shell whose
     ID contains that text (any term) to its own "CS110H" row.
+
+    separate lists course keys that are not merged: with ["CS499"],
+    "202620-G-DFCS-COMPSCI499-103" -> "CS499-103", one row per section.
     """
     for fragment, key in (overrides or {}).items():
         if fragment.upper() in course_id.upper():
             return key
     key = course_id
+    section = ""
     if group_pattern:
         m = re.search(group_pattern, course_id, re.I)
         if m:
             key = (m.group(1) if m.groups() else m.group(0)).strip()
+            section = course_id[m.end():].strip(" -_")
     if aliases:
         upper = {k.upper(): v for k, v in aliases.items()}
         m = re.fullmatch(r"([A-Za-z]+)(\s*\d.*)", key)
         if m and m.group(1).upper() in upper:
             key = upper[m.group(1).upper()] + m.group(2)
+    if section and normalize_key(key) in {normalize_key(k) for k in (separate or ())}:
+        key = f"{key}-{section}"
     return key
 
 
@@ -164,7 +172,8 @@ def collect(
     courses = filter_courses(courses, bb.include_pattern, bb.exclude_pattern)
 
     def key_of(c: Course) -> str:
-        return course_key(c.course_id, bb.course_group_pattern, bb.subject_aliases, bb.course_key_overrides)
+        return course_key(c.course_id, bb.course_group_pattern, bb.subject_aliases, bb.course_key_overrides,
+                          bb.separate_sections)
 
     if only_key:
         courses = [c for c in courses if normalize_key(key_of(c)) == normalize_key(only_key)]

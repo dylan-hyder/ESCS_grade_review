@@ -96,7 +96,9 @@ def build_rollup(
         warnings.append("No CAR PDF, so the historical GPA trend and previous grade breakout are unavailable.")
     else:
         warnings.extend(f"CAR: {w}" for w in car.warnings)
-        if car.course_code and normalize_course_code(car.course_code) != normalize_course_code(course_code):
+        # A section row ("CS499-103") uses its course's CAR ("CS499").
+        if car.course_code and normalize_course_code(car.course_code) not in (
+                normalize_course_code(course_code), normalize_course_code(course_code.rsplit("-", 1)[0])):
             warnings.append(f"Attached CAR is for {car.course_code}, not {course_code}.")
         if car.term and car.term == term:
             # The CAR is for this same offering: cross-check its numbers against Blackboard.

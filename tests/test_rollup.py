@@ -65,6 +65,13 @@ def test_cys_car_matches_course_key_regardless_of_case():
     assert not any("not CyS435" in w for w in r.warnings)
 
 
+def test_section_row_accepts_its_course_car():
+    r = build_rollup(course_code="CS499-103", course_name="x", term=S(2027), grades=GRADES, car=_car(code="CS499"))
+    assert not any("Attached CAR" in w for w in r.warnings)
+    r = build_rollup(course_code="CS499-103", course_name="x", term=S(2027), grades=GRADES, car=_car(code="CS471"))
+    assert any("Attached CAR is for CS471" in w for w in r.warnings)
+
+
 def test_pdf_names_course_director_but_not_instructors():
     import io
     import pdfplumber

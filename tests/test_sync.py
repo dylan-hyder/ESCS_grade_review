@@ -33,6 +33,16 @@ def test_course_key_overrides_split_honors_section():
     assert course_key("202620-G-DFCS-DATASCI364-M2A", DFCS, {"DATASCI": "DS"}) == "DS364"
 
 
+def test_course_key_separate_sections():
+    aliases, separate = {"COMPSCI": "CS"}, ["CS499", "cs499c"]
+    assert course_key("202620-G-DFCS-COMPSCI499-101", DFCS, aliases, None, separate) == "CS499-101"
+    assert course_key("202620-G-DFCS-COMPSCI499-103", DFCS, aliases, None, separate) == "CS499-103"
+    assert course_key("202620-G-DFCS-COMPSCI499C-102", DFCS, aliases, None, separate) == "CS499C-102"  # any case
+    assert course_key("202620-G-DFCS-COMPSCI499A-101", DFCS, aliases, None, separate) == "CS499A"      # not listed
+    assert course_key("202620-G-DFCS-COMPSCI499", DFCS, aliases, None, separate) == "CS499"            # no section
+    assert course_key("202620-G-DFCS-COMPSCI471-800", DFCS, aliases, None, separate) == "CS471"
+
+
 def test_resolve_term_prefers_blackboard_name():
     c = Course("_1", "202620-G-DFCS-COMPSCI471-800", "x", term_id="_9_1")
     assert resolve_term(c, {"_9_1": Term("_9_1", "", "2026 FALL")}).name == "Fall 2026"

@@ -31,6 +31,10 @@ subject_aliases = { COMPSCI = "CS", CYBERSCI = "CyS", DATASCI = "DS" }
 # pattern above, so CS110H isn't merged into CS110.
 course_key_overrides = { "COMPSCI110-KBRAUN" = "CS110H" }
 
+# Courses kept one row per section instead of merged (course key after the aliases above):
+# with "CS499", 202620-G-DFCS-COMPSCI499-103 becomes its own "CS499-103" row.
+separate_sections = []
+
 # Term from the Course ID prefix, used only when the Blackboard term name doesn't say
 # (e.g. "2026 FALL"). Code suffix -> [season, year offset]. Blackboard files 202620-*
 # courses under "2026 FALL" and 202730-* under "Spring 2027"; 10 = Summer is assumed.
