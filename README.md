@@ -9,18 +9,20 @@ a gradebook CSV.
 
 | Who | What they do |
 |---|---|
-| **Admin** | **Refresh courses from Blackboard**: one row per course in Blackboard's *Current Courses* (sections merged) |
+| **Admin** | **Refresh courses from Blackboard**: one row per course in Blackboard's *Current Courses* (sections merged). Refreshing loads the course list, instructors and course directors, not grades; grades are read when the course director builds the roll-up |
 | **Course director** | Opens the course, picks the gradebook's percentage column, attaches last offering's CAR, adds comments, clicks **Build roll-up**, checks it and **confirms** |
 | **XO and Dept Head** | Approve or return, in parallel. Returned courses go back to the course director to rebuild |
 
-Blackboard is read with **the admin's own Blackboard session**. You log in yourself in a real browser
-window (SSO as usual); the code never sees a password and keeps only the session cookies, in the
-app's data folder (see *Data handling*). When the session expires, sign in again from the banner in the app
-or with `grade-review login`.
+Blackboard is read with **the admin's own Blackboard session**. The admin logs in to Blackboard in
+a real browser window (SSO as usual); the code never sees a password and keeps only the session
+cookies, in the app's data folder (see *Data handling*). When the session expires, the admin signs in
+again from the banner in the app or with `grade-review login`. Course directors, the XO and the
+Dept Head never sign in to Blackboard through the app; it reads their courses through the admin's
+session.
 
 ### Outputs
 
-- **Roll-up PDF:** course snapshot (students, mean, GPA, std. dev., D/F rate), letter-grade
+- **Roll-up PDF:** course snapshot (number of students, mean, GPA, std. dev., D/F rate), letter-grade
   distribution with this term's and last offering's percentages, GPA trend for the previous
   5 offerings vs. now, review notes, course director comments.
 - **Gradebook CSV:** `CourseID, Last Name, First Name, Middle Name, Overall Grade, Score, Percentage`.
@@ -63,7 +65,8 @@ below, avoids it. On macOS you can `source .venv/bin/activate` and drop the `.ve
 
 ## Usage
 
-Windows: `.venv\Scripts\grade-review.exe <command>`. macOS: `.venv/bin/grade-review <command>`.
+- Windows: `.venv\Scripts\grade-review.exe <command>`
+- macOS: `.venv/bin/grade-review <command>`
 
 ```text
 grade-review serve        # the review app: http://127.0.0.1:8000
@@ -77,6 +80,44 @@ grade-review rollup --course CS471 --percent-column "Final Grade" --car path/to/
 
 Refreshing courses is safe. It adds new courses and refreshes course details but **never** changes
 status, approvals or comments.
+
+### Getting ready for a grading period (admin)
+
+Before you start, finish *Setup* and fill in `config.toml`: your Blackboard address and username,
+and the admin, XO and Dept Head emails under `[app]`. Then paste the block for your computer into a
+terminal opened in this folder. It runs three commands in order:
+
+1. `login` opens a browser window: sign in to Blackboard there. The window closes by itself.
+2. `courses` lists the courses Blackboard finds. Check they're the ones you expect.
+3. `serve` starts the app. Leave the terminal open while the app is in use.
+
+Windows (PowerShell):
+
+```powershell
+.venv\Scripts\grade-review.exe login
+.venv\Scripts\grade-review.exe courses
+.venv\Scripts\grade-review.exe serve
+```
+
+macOS (Terminal):
+
+```bash
+.venv/bin/grade-review login
+.venv/bin/grade-review courses
+.venv/bin/grade-review serve
+```
+
+Then, in a browser:
+
+1. Open <http://127.0.0.1:8000> and sign in with your admin email.
+2. Click **Refresh courses from Blackboard**. Each course gets a row and its course director.
+3. Check that every course has a course director. For any that don't (usually courses with several
+   instructors), choose one from the drop-down in the *Course director* column and click **Save**.
+   The choice is saved in `config.toml` under `[course_directors]`, so you won't have to choose
+   again next time.
+
+The app is ready when every course has a course director. Course directors can then sign in, build
+their roll-ups and confirm them.
 
 ## Data handling
 
